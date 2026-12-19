@@ -1,0 +1,44 @@
+EEYHYDRO v15 — EMA 2/6 MTF consistency audit
+Date: 2026-12-19
+Base: EEYHYDRO-live-safety-v14.zip
+
+AUTHORITATIVE STRATEGY RETAINED
+- EMA periods remain the existing configured pair (recommended/default EMA 2/6).
+- Configured macro timeframe EMA alignment is required (1H for INTRADAY preset; other presets retain their configured macro TF).
+- Configured setup timeframe EMA alignment is required.
+- 3M EMA alignment remains the intermediate direction filter.
+- Confirmed closed 1M EMA crossover remains the actual entry trigger.
+- SYNC_ENTRY_3M remains enabled by default: a flat entry waits for the 3M boundary and the 1M cross must still hold.
+- Configured exit timeframe opposite EMA crossover remains the EMA exit. Opposite 1M/3M crosses remain HOLD while a position is open.
+- Existing SL/TP, trailing, profit-lock, leverage, position sizing and live-exchange code paths were not redesigned.
+
+WYCKOFF SCOPE
+- Wyckoff phase/event readings remain advisory and do not veto entries or choose direction.
+- Existing range/zone-based TP targeting remains a separate exit-target feature.
+- Legacy SL_MODE=structure is still accepted but the active process_signal path uses five_minute_levels(); it currently behaves as ATR, not a Wyckoff-anchored structural stop. Use SL_MODE=atr or pct if an explicit supported mode is desired.
+
+FILES UPDATED
+- app.py: corrected strategy metadata returned to the dashboard; dynamic macro/setup/exit TFs now reflect saved settings; explicitly marks Wyckoff as warning-only and reports 1M trigger + 3M sync.
+- index.html: corrected dashboard, setup, chart, preset and signal text that previously described Spring/Upthrust as required or 3M as the entry trigger; clarified 1M trigger/3M synchronization and direction-lock text.
+- README.md: consolidated conflicting historical strategy descriptions into one authoritative EMA MTF description; corrected live/paper description and documented legacy structure-SL limitation.
+- test_wyckoff_warning_only.py: regression now proves Wyckoff phase disagreement does not veto EMA-aligned entries.
+- test_main_veto.py: replaced retired Wyckoff-veto assertions with current macro EMA gate / warning-only checks.
+- test_mtf_asof_sync.py: corrected test keyword to match fetch_closed_candles(as_of=...).
+- sw.js: bumped cache version to v61-20261219-mtf-consistency.
+
+VALIDATION
+- Python compilation: passed (app.py, live_exchanges.py, universal_exchanges.py, mexc_live.py).
+- Inline JavaScript syntax: passed (all 9 inline script blocks checked with node --check).
+- pytest test_sync_entry.py test_mtf_asof_sync.py test_mtf_candle_integrity.py: 10 passed.
+- test_final_mtf_strategy.py: passed.
+- test_wyckoff_warning_only.py: passed.
+- test_main_veto.py: passed.
+- test_live_adapters.py: passed (Bybit/Bitget open, protection, close, rejection/emergency-close checks).
+- test_profit_lock.py and test_ema_profit_lock.py: passed.
+
+KNOWN TEST LIMITATIONS
+- The old test_execution.py fixture still targets the superseded 15M EMA 5/10 scan path and does not supply the active macro/setup/3M candle fixtures; it fails at its old LONG/SHORT expectations and is not a valid regression for the current MTF strategy.
+- test_risk_atr.py requires live MEXC market data for range-target checks; it could not complete in the offline environment.
+- Full pytest collection is not clean because several historical test scripts execute sys.exit at import time or assert retired strategy behaviour. The focused current-strategy tests above passed.
+
+No live exchange orders were sent during this audit. Passing offline adapter tests does not certify live account credentials, exchange permissions, order precision, or actual exchange-side SL/TP on the deployed Render service.

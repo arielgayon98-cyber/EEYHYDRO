@@ -1,0 +1,29 @@
+EEYHYDRO LIVE SAFETY V18 (patch on v17) - changes confined to live_exchanges.py + test_live_adapters.py
+1. TP handling: tp=None -> TP MODE STRATEGY-MANAGED (tp_verified None, never True). Configured TP is rounded to
+   tick size and must be LONG tp>fill / SHORT tp<fill; otherwise LiveError -> protection FAILED -> emergency close.
+2. Bitget read-back is strict: order id AND trigger price AND reduceOnly AND closing side (sell for LONG, buy for SHORT).
+3. Entry-block latch: if protection fails and emergency close is not confirmed flat, PROTECTION_FAILED is latched;
+   blocked_reason() returns the critical alert and all entries are refused. Released only when close_position()/is_open()
+   confirms flat on the exchange, or clear_protection_failed() is called. Process-level: a restart clears it,
+   so check the exchange manually after any CRITICAL alert.
+4. Price verification tolerance derives from the market tick size (priceFilter.tickSize / precision) with the old floor.
+5. positions() adds margin_mode, protection_status (PROTECTED iff sl present), tp_mode (EXCHANGE | STRATEGY-MANAGED).
+Strategy (EMA 2/6 MTF, sizing, leverage, SL/TP calc, exits, Wyckoff warning-only) untouched.
+Keep LIVE_TRADING=false until read-only preflight shows position_mode=one-way and a supervised test confirms SL/TP attach.
+
+UI (V18b): Trade popup now has a Market | Limit toggle (chart and dock unchanged). Limit = PAPER ONLY: stored as pending,
+filled by a background worker AT the limit price when the live price reaches it; buy limit must be below market, sell limit above.
+Pending orders list (with Cancel) appears under "Active position" only when one exists. LIVE mode refuses limit orders.
+New: limit_orders table, POST /api/order (type=limit, limit_price), POST /api/order/cancel, status.limit_orders, test_limit_orders.py.
+
+HYROTRADER (V18c): LIVE_EXCHANGE=hyrotrader = Bybit DEMO trading (api-demo.bybit.com) with the key generated for the Hyro account.
+- Credentials: HYROTRADER_API_KEY / HYROTRADER_API_SECRET env vars, or paste in Settings > Universal exchanges > HyroTrader (encrypted, needs EXCHANGE_ENCRYPTION_KEY).
+- HYRO_INITIAL_BALANCE (account size) is REQUIRED; entries are blocked without it.
+- SL/TP use Bybit's native position-level trading-stop (Hyro requires native SL within 5 minutes; conditional orders do not count).
+- Per-trade cap: size is reduced so a stop-out loses <= HYRO_MAX_LOSS_PCT (default 2, hard cap 3) of the initial balance; refused if impossible.
+- Drawdown guards: new entries blocked at HYRO_DAILY_DD_BLOCK_PCT (4) per UTC day and HYRO_MAX_DD_BLOCK_PCT (8) from the initial balance.
+- Limit orders stay paper-only. Run /api/live/preflight, then one tiny supervised trade, before leaving the bot unattended.
+
+PRO TERMINAL UI (V18d): dark trading-terminal theme is now the default (Settings > Interface switches back to Classic; the sun/moon button still gives the light theme).
+Flat square panels, mono tabular numbers, compact app bar, account status strip (mode / balance / equity / uPnL / margin / positions / leverage), amber accents, uppercase compact bottom nav.
+Pure CSS layer + one status strip: no trading logic touched.

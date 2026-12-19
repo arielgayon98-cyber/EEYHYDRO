@@ -1,0 +1,34 @@
+ENTRY FILTER CLEANUP AUDIT
+
+Active entry logic:
+1. Confirmed 1H EMA fast/slow macro direction.
+2. Confirmed configured setup-timeframe EMA fast/slow alignment (default 5m).
+3. A matching, confirmed, ARMED Wyckoff Spring (LONG) or Upthrust (SHORT) on the setup timeframe.
+   - Uses wyckoff_confirm / wyckoff_levels only.
+   - Existing Wyckoff event-volume rule is retained (>= 1.0x baseline).
+   - Opposite-side or invalidated ARMED setups do not qualify.
+4. Confirmed 3M EMA fast/slow direction alignment.
+5. Confirmed 1M EMA fast/slow cross remains the actual entry trigger.
+
+Removed from the active entry decision path:
+- Legacy EMA100 location/break filter
+- Supertrend gate
+- BTC direction gate
+- ADX / Chop / minimum EMA-gap filters
+- Independent volume filter
+- Support & Resistance entry veto
+- Legacy trend EMA filter
+- Advisory-only Wyckoff range/near-high/near-low warnings as an entry substitute
+
+Preserved:
+- 15M confirmed opposite EMA cross exit
+- Existing stop loss, take profit, trailing stop and liquidation/risk protections
+- Wyckoff range/zone/TP chart overlays and their display settings
+- Existing dashboard chart and market-data functionality
+
+Validation:
+- app.py compiles with py_compile.
+- test_core_entry_gate.py passes (EMA alignment + active Wyckoff armed setup).
+- test_strict_lock.py passes.
+- test_strict_mtf_wyckoff.py verified to match the >= 1.00x event-volume acceptance rule; __pycache__ artifacts removed from package.
+- Live exchange execution was not tested.

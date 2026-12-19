@@ -1,0 +1,183 @@
+services:
+  - type: web
+    name: eeyhydro
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    # Keep ONE instance and ONE worker (the scanner runs inside the web process).
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    disk:
+      name: paper-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DB_PATH
+        value: /var/data/paper.db
+      - key: PAPER_START_BALANCE
+        value: "1000"
+      - key: LEVERAGE
+        value: "10"
+      - key: MARGIN_PER_TRADE
+        value: "50"
+      - key: MIN_MARGIN
+        value: "1"
+      - key: MAX_OPEN_POSITIONS
+        value: "5"
+      - key: STOP_LOSS_PCT
+        value: "2"
+      - key: TAKER_FEE_RATE
+        value: "0.0004"
+      - key: MAINT_MARGIN_RATE
+        value: "0.005"
+      # --- Which coins / which timeframe (both can be changed later in the dashboard > Settings and Favorites tabs) ---
+      # Only these coins are scanned in FAVORITE MODE (max 50). These are just the first-start defaults.
+      - key: WATCHLIST
+        value: "BTC_USDT,ETH_USDT,SOL_USDT"
+      # Signal timeframe: Min1, Min3, Min5, Min15, Min30, Min60, Hour4, Day1, Week1 or Month1
+      - key: SIGNAL_TIMEFRAME
+        value: Min3
+      # Favorites limit, and first-start scanner mode ("favorites" or "system" = scan every MEXC futures coin).
+      # The mode can be switched any time in the dashboard > Settings.
+      - key: WATCH_MAX
+        value: "50"
+      - key: SCAN_MODE
+        value: system
+      # SYSTEM SCANNER MODE: scan the top N of gainers / losers / turnover / new. EMA, exit logic and TP ratio defaults.
+      - key: SYSTEM_TOP_N
+        value: "50"
+      - key: SYSTEM_SOURCE
+        value: turnover
+      - key: EMA_FAST
+        value: "2"
+      - key: EMA_SLOW
+        value: "6"
+      - key: EXIT_MODE
+        value: tp
+      - key: TP_RR
+        value: "1.5"
+      # --- Active entry confirmation: multi-timeframe Wyckoff by trading style (scalp | intraday | swing). EMA100 removed. Legacy optional filters are disabled. ---
+      - key: TRADE_STYLE
+        value: intraday
+      - key: WYCKOFF_MODE
+        value: both
+      - key: MAIN_TREND_TF
+        value: Min60
+      - key: SL_MODE
+        value: atr
+      - key: MIN_RR
+        value: "2"
+      - key: STRUCT_SL_MAX_PCT
+        value: "4"
+      - key: TREND_FILTER
+        value: "false"
+      - key: TREND_TIMEFRAME
+        value: Min60
+      - key: TREND_EMA_PERIOD
+        value: "50"
+      - key: CHOP_FILTER
+        value: "false"
+      - key: MIN_EMA_GAP_PCT
+        value: "0.05"
+      - key: ADX_PERIOD
+        value: "14"
+      - key: ADX_MIN
+        value: "20"
+      - key: VOLUME_FILTER
+        value: "false"
+      - key: VOLUME_LOOKBACK
+        value: "20"
+      - key: VOLUME_MULT
+        value: "1.0"
+      - key: TOP_GAINERS_COUNT
+        value: "50"
+      # 0 = no liquidity filter, so the scanned list is the same as MEXC Futures > Gainers.
+      # Raise it (e.g. 500000) if you want to skip illiquid coins.
+      - key: MIN_24H_TURNOVER_USDT
+        value: "0"
+      - key: SCAN_INTERVAL_SECONDS
+        value: "15"
+      - key: KLINE_MIN_INTERVAL_MS
+        value: "200"
+      - key: KLINE_BUDGET_PER_SCAN
+        value: "25"
+      # --- MEXC live trading. OFF by default; set to "true" in the Render dashboard only when you are ready. ---
+      - key: LIVE_TRADING
+        value: "false"
+      # First-boot live execution gate: synchronize account + positions and baseline
+      # existing closed candles before accepting a genuinely new crossover.
+      - key: LIVE_STARTUP_SYNC_SECONDS
+        value: "30"
+      - key: LIVE_EXCHANGE
+        value: mexc
+      # Set true only after verifying this exchange's isolated margin, fills, and exchange-side stop.
+      - key: LIVE_MARGIN_USDT
+        value: "5"
+      - key: LIVE_MAX_LEVERAGE
+        value: "5"
+      - key: LIVE_MAX_POSITIONS
+        value: "1"
+      # Credentials for the selected LIVE_EXCHANGE. Never enable withdrawal permission.
+      - key: MEXC_API_KEY
+        sync: false
+      - key: MEXC_API_SECRET
+        sync: false
+      - key: BYBIT_API_KEY
+        sync: false
+      - key: BYBIT_API_SECRET
+        sync: false
+      # --- HyroTrader (Bybit DEMO account of the prop firm). Set LIVE_EXCHANGE=hyrotrader to use it. ---
+      # Paste the Hyro/Bybit demo API key+secret here OR in the app (Settings > Universal exchanges > HyroTrader).
+      - key: HYROTRADER_API_KEY
+        sync: false
+      - key: HYROTRADER_API_SECRET
+        sync: false
+      # Required: the account size (e.g. 10000). Used for the 3% max-loss-per-trade and drawdown guards.
+      - key: HYRO_INITIAL_BALANCE
+        sync: false
+      - key: HYRO_MAX_LOSS_PCT
+        value: "2"
+      - key: HYRO_DAILY_DD_BLOCK_PCT
+        value: "4"
+      - key: HYRO_MAX_DD_BLOCK_PCT
+        value: "8"
+      - key: BINANCE_API_KEY
+        sync: false
+      - key: BINANCE_API_SECRET
+        sync: false
+      - key: OKX_API_KEY
+        sync: false
+      - key: OKX_API_SECRET
+        sync: false
+      - key: OKX_API_PASSPHRASE
+        sync: false
+      - key: KUCOIN_API_KEY
+        sync: false
+      - key: KUCOIN_API_SECRET
+        sync: false
+      - key: KUCOIN_API_PASSPHRASE
+        sync: false
+      - key: BINGX_API_KEY
+        sync: false
+      - key: BINGX_API_SECRET
+        sync: false
+      - key: BITGET_API_KEY
+        sync: false
+      - key: BITGET_API_SECRET
+        sync: false
+      - key: BITGET_API_PASSPHRASE
+        sync: false
+      - key: GATEIO_API_KEY
+        sync: false
+      - key: GATEIO_API_SECRET
+        sync: false
+      - key: DASHBOARD_USER
+        value: admin
+      # Secrets: Render asks you to type these in the dashboard on first deploy.
+      - key: DASHBOARD_PASSWORD
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false
+      # Optional: extra logins that share THIS paper account, e.g.  kapatid:somepassword,friend:otherpassword
+      - key: DASHBOARD_EXTRA_USERS
+        sync: false

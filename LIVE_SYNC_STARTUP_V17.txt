@@ -1,0 +1,43 @@
+EEYHYDRO v17 — LIVE SYNC / STARTUP SAFETY PATCH
+
+Scope
+- Bug-fix patch only. No EMA 2/6 MTF entry, exit, timeframe, sizing, leverage, or Wyckoff strategy calculations were intentionally changed.
+- No live orders were placed during this patch.
+
+Changes
+1. app.py
+- Moved LIVE balance + open-position synchronization ahead of local position lifecycle processing in scan_once().
+- During the configured LIVE_STARTUP_SYNC_SECONDS window, or when the initial LIVE balance/position sync fails, local risk/MTF exit decisions are held. This prevents startup-loaded historical EMA state from immediately closing a pre-existing position. Exchange-side protection remains responsible during this short initialization gate.
+- Existing per-symbol first-candle baseline and closed-candle startup entry suppression remain in place; new entries also remain blocked until startup window and exchange synchronization are ready.
+- Added SQLite migrations for exchange entry/SL/TP identifiers, protection verification status/mode, and exchange position identifier. Existing records and history are preserved.
+- Persisted verified protection metadata with newly recorded LIVE positions.
+
+2. live_exchanges.py
+- Serialized balance and position synchronization requests to prevent overlapping same-process refreshes.
+- Normalized CCXT linear USDT symbols such as ETH/USDT:USDT to canonical ETH_USDT.
+- Rejects unrecognized position sides instead of silently mapping them to SHORT.
+- Expanded exchange position fields with contracts, contract size, exchange symbol, position ID, exchange update timestamp, and fallback values from exchange info.
+- Adds explicit last-successful synchronization timestamps.
+- Bitget reduce-only SL/TP now require exchange open-order read-back of trigger price and reduce-only state; an order acknowledgement alone is insufficient. Verification failure raises and invokes the existing emergency-close path.
+- Exposes verified protection metadata for persistence. Bybit position-level protection has no separate SL/TP order IDs; its verified status is recorded as position-level protection.
+
+3. index.html
+- LIVE free-position-slot display now counts exchange positions when synchronized, not only local database positions. If LIVE position sync is unavailable, it displays a sync-unavailable message rather than a misleading free-slot count.
+
+Validation performed
+- Python compilation: app.py, live_exchanges.py, test_live_adapters.py — PASS.
+- test_live_adapters.py — PASS (mocked Bybit/Bitget open/protect/close, emergency-close failures, Bybit position-mode detection, protection read-back).
+- test_final_mtf_strategy.py — PASS.
+- test_wyckoff_warning_only.py — PASS.
+- test_sync_entry.py — PASS (no failure output).
+- test_core_entry_gate.py — PASS.
+- test_mtf_asof_sync.py — PASS (no failure output).
+- test_mtf_candle_integrity.py — PASS (no failure output).
+- SQLite migration and expanded position insert smoke test — PASS.
+
+Known limitations / not certified
+- No authenticated live Bybit or Bitget account was accessed. No live balance, live ETH position, or exchange-side protection was verified in production.
+- `test_execution.py` did not pass in this environment: its older EMA 5/10 paper-scanner assumptions conflict with the current active MTF EMA 2/6 scanner behavior, and it reported no test positions. This was not treated as evidence to change the active strategy.
+- Exchange realized/cumulative PnL availability differs by venue/account mode. This patch does not fabricate those values; a venue-specific realized-PnL ledger endpoint and reconciliation test is still required before claiming full realized/cumulative PnL parity.
+- Full dashboard/chart parity for exchange positions not originally opened by this bot still requires deployed UI/API verification. The status endpoint exposes live positions separately from the local strategy journal; it does not rewrite historical paper/live trade records to imitate external positions.
+- Deploy with LIVE_TRADING=false until read-only preflight and a controlled, manually supervised live verification confirm account mode, fills, and exchange-side protection.

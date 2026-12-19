@@ -1,0 +1,16 @@
+WYCKOFF OPTIONS INTEGRATION AUDIT
+
+Added persistent Settings controls:
+- wyckoff_1h_zones: show/hide 1H Wyckoff High/Low chart zones (default ON)
+- wyckoff_15m_zones: show/hide 15M Wyckoff High/Low chart zones (default ON)
+- wyckoff_tp_map: show/hide TP target overlays (default ON)
+- wyckoff_tp_execution: use eligible Wyckoff zones for automatic TP on NEW bot entries (default ON)
+
+Settings are stored in the existing SQLite settings table and returned by /api/settings and the dashboard status payload. The zone endpoint respects display flags. Turning automatic TP OFF uses the existing 15M setup-range target fallback. Existing open positions are not modified.
+
+Audit findings / limitations:
+- Zone generation and directional target selection already existed in the source; this update connects them to persistent Options.
+- Zone calculations use confirmed closed candles and are context/targets, not standalone entry signals.
+- Legacy test_setup_or_logic.py and test_armed_fallback_logic.py fail during module collection because their fixtures expect breakout-only acceptance / an armed setup that current liquidity-only policy intentionally rejects. They need updated tests for the current liquidity-only specification.
+- test_wyckoff_zones.py contains no pytest-discoverable tests; it did not provide a pass result.
+- Python compile and embedded JavaScript syntax checks passed. Full exchange/network integration and live execution were not tested.

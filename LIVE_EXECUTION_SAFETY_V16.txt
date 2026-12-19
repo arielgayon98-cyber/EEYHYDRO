@@ -1,0 +1,40 @@
+EEYHYDRO v16 — LIVE EXECUTION SAFETY / POSITION-MODE DETECTION
+
+Strategy is unchanged:
+- EMA 2/6 MTF entry logic retained.
+- 1M confirmed crossover remains the entry trigger; configured macro/setup and 3M alignment/synchronization remain unchanged.
+- Wyckoff remains warning-only.
+- Existing exit mode, SL calculation, TP calculation, trailing stop, profit-lock, leverage and sizing logic are unchanged.
+
+Code correction:
+- Bybit position-mode detection no longer relies on CCXT fetch_position_mode (which can return NotSupported).
+- It reads Bybit V5 position-list positionIdx: 0 = one-way; 1/2 = hedge.
+- Unknown, missing or inconsistent exchange response fails closed; no entry is sent when position mode cannot be verified.
+- Preflight now reports position_mode, hedged_mode and position_mode_ready from this native response.
+- Bitget continues to use CCXT fetch_position_mode and also fails closed if unsupported.
+
+Protection behavior already present in v15 and retained:
+- Bybit sets position-level SL and verifies exchange-reported SL; if a TP is configured by the selected exit mode, verifies TP too.
+- Bitget places reduce-only conditional protection; rejection causes emergency-close attempt.
+- Protection failure causes emergency close; bot does not record an unprotected live position.
+
+Important screenshot interpretation:
+- The supplied Bybit ETHUSDT position card displayed "Entire Position: -- / 1,515.4" in the TP/SL row. This indicates TP was blank and the SL field showed 1,515.4 (not proof that SL was absent).
+- The current exit mode may intentionally omit exchange TP when the strategy uses opposite-crossover exit. Do not force a TP because that would change exit logic.
+- Confirm the actual TP/SL values in Bybit position details and /api/live/positions after deployment.
+
+Validation:
+- Python compilation passed for app.py and live_exchanges.py.
+- test_live_adapters.py passed, including Bybit/Bitget open-protect-close, stop rejection/emergency close, Bybit unverified protection/emergency close, and Bybit V5 one-way/hedge mode detection.
+- Offline tests do not certify the deployed Render service or live exchange behavior. Keep LIVE_TRADING=false until the deployed preflight reports position_mode=one-way and a controlled live test verifies exchange-side SL.
+- No live orders were sent during this patch.
+
+
+EEYHYDRO LIVE SYNC / FIRST-BOOT PATCH (2026-12-19)
+- LIVE dashboard account fields now fail closed: if live balance OR live positions cannot be synchronized, the response reports LIVE DATA UNAVAILABLE and returns null account figures instead of paper seed equity.
+- Live balance and position responses expose synchronization timestamps; failed responses expose the last successful sync timestamp for diagnosis without reusing old values as fresh.
+- Live first boot now baselines the latest completed candle per symbol and suppresses it as historical. Entries remain blocked for LIVE_STARTUP_SYNC_SECONDS (default 30) and while live balance/position synchronization is failing.
+- Existing signal-table uniqueness remains the restart/reconnect deduplication mechanism.
+- New Render environment variable: LIVE_STARTUP_SYNC_SECONDS=30. LIVE_TRADING remains false by default.
+- These changes do not alter EMA periods, timeframe hierarchy, crossover conditions, sizing, exit calculations, or Wyckoff warning-only behavior.
+- Offline test caveat: no real exchange orders or live account checks were performed.

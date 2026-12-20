@@ -101,7 +101,7 @@ services:
         value: "200"
       - key: KLINE_BUDGET_PER_SCAN
         value: "25"
-      # --- MEXC live trading. OFF by default; set to "true" in the Render dashboard only when you are ready. ---
+      # --- HyroTrader Bybit DEMO live execution. OFF by default. ---
       - key: LIVE_TRADING
         value: "false"
       # First-boot live execution gate: synchronize account + positions and baseline
@@ -109,7 +109,7 @@ services:
       - key: LIVE_STARTUP_SYNC_SECONDS
         value: "30"
       - key: LIVE_EXCHANGE
-        value: mexc
+        value: hyrotrader
       # Set true only after verifying this exchange's isolated margin, fills, and exchange-side stop.
       - key: LIVE_MARGIN_USDT
         value: "5"
@@ -126,7 +126,7 @@ services:
         sync: false
       - key: BYBIT_API_SECRET
         sync: false
-      # --- HyroTrader (Bybit DEMO account of the prop firm). Set LIVE_EXCHANGE=hyrotrader to use it. ---
+      # --- HyroTrader Bybit DEMO account credentials. ---
       # Paste the Hyro/Bybit demo API key+secret here OR in the app (Settings > Universal exchanges > HyroTrader).
       - key: HYROTRADER_API_KEY
         sync: false

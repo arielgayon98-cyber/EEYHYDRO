@@ -1,42 +1,39 @@
-# EEYHYDRO TERMINAL v19 (2026-12-19)
+# EEYHYDRO TERMINAL v20 (2026-12-21)
 
 - **Brand**: EEYHYDRO everywhere (app, login, manifest, service worker, render.yaml). New original logo: hexagon vault + "E" made of order-book bars + a water drop (`eeyhydro-logo.svg`, all PWA icons regenerated). Remove the old home-screen app and install again to see the new icon.
 - **Look**: hydro-cyan terminal skin on deep ocean (accent cyan/blue, buy green, sell red). Fonts: Space Grotesk (UI), Chakra Petch (brand and headings), IBM Plex Mono (prices and numbers).
 - **Chart**: fully built-in EEYHYDRO chart (TradingView widget mode removed). Terminal ticker above it (price, 24h change, high, low, volume, funding). Everything extra is hidden by default and lives in **fx Indicators**: EMA fast/slow, Volume, Buy/Sell banners, Wyckoff range, Wyckoff phase.
 - **AI**: small **AI** button at the bottom side of the chart. Tap it for a bottom sheet with coin info (price, 24h range, turnover, funding, listing date) plus the Wyckoff read.
-- Backend change: `/api/contracts` also returns the coin name (`nm`). Cache bumped (`?v=55`, service worker v67).
-- Known, not caused by this release: `test_ai_insight.py` and `test_regressions.py` already failed on the V18 zip.
+- Backend change: `/api/contracts` also returns the coin name (`nm`). Cache bumped for the 1H/5M/15M master-monitor release (service worker v68).
 
 # EEYHYDRO — final release notes (2026-12-19)
 
-- **Recommended setup = INTRADAY** (1H trend · 5M setup · 15M exit · EMA 2/6 · TP 1:1.5 · Smart profit lock ON · trailing OFF · 10x · system scanner top 50 by turnover). It is preselected in Settings > Quick setup and is the default on a fresh install. Every setting stays editable.
+- **Recommended setup = INTRADAY** (pure 5M setup · 15M primary / 30M fallback exit · EMA 2/4 · TP 1:1.5 · Smart profit lock ON · trailing OFF · 10x · system scanner top 50 by turnover). It is preselected in Settings > Quick setup and is the default on a fresh install. Every setting stays editable.
 - **Icons**: the Android maskable icons still contained the old green "T"; replaced with the diamond logo. Cache versions bumped (`?v=54`, service worker v55). Android keeps the old icon on an installed PWA: remove the home-screen app and install it again.
 - **Chart**: one height rule that measures the screen (phone toolbars, rotation) instead of four conflicting ones.
 - **Scanner selector**: source buttons are no longer rebuilt on every tap and no longer flip back during a poll.
 - **Live trading (Bybit / Bitget) safety update**: Bybit position-level SL/TP is now verified against the actual exchange position before the bot records a trade. If the exchange does not report the requested protection, the entry is failed closed and an emergency close is attempted. TP rejection is no longer silently ignored on Bitget. Bybit/Bitget hedge mode is rejected until the account is switched to one-way mode. Live sizing now keeps a 20% free-margin buffer. Home equity/free margin and open PnL use real exchange balance/position data when LIVE is active; the dashboard no longer labels the paper seed as live equity. Offline test: `python test_live_adapters.py`. Read-only readiness check: `GET /api/live/preflight`.
 - Before real money: set `LIVE_EXCHANGE=bybit` or `bitget`, add the API key/secret (+ `BITGET_API_PASSPHRASE`), no withdrawal permission, keep `LIVE_MARGIN_USDT` small, open `/api/live/preflight`, then test one position and confirm the stop-loss appears in the exchange app. Bitget: use one-way position mode.
 
-# IMPORTANT — current active strategy
+# IMPORTANT — current active strategy (updated 2026-12-21)
 
-**UPDATE: Entry is now EMA-only. Wyckoff no longer gates entries.** The confirmed 1m EMA cross is the entry trigger, permitted only when 1h, setup-TF (5m) and 3m EMA are aligned with the trade side. SL/TP default to `SL_MODE=atr`. Wyckoff zones/range/phase remain as chart overlays and a warning-only monitor; the legacy `SL_MODE=structure` value is accepted but currently follows the ATR execution path, not a structural Wyckoff stop. The older Wyckoff sections below are historical.
+**Fixed EMA2/EMA4 strategy:** a fully closed 5M EMA2/EMA4 crossover is the sole market-direction entry trigger; there are no 1M, 3M or 1H entry filters; a fully closed 15M opposite EMA2/EMA4 crossover is the primary exit, with 30M as fallback; no fixed TP target is enabled by default. The chart opens on 1M by default, but 1M is monitoring/display only and never triggers an entry or exit. No 3M direction gate or 3M entry synchronization is used. Wyckoff and other market-structure observations remain warning-only. Existing SL/TP, smart profit lock, exchange-side protection verification, position sync, and risk controls remain independent protections.
 
-The **only active trading rules** are documented in “Authoritative EMA 2/6 MTF strategy (Wyckoff warning-only)”. Older sections below describing Wyckoff entry gates, EMA100 entry, or legacy filters are historical notes and are not active. The scanner always uses a confirmed 1m entry trigger; chart timeframe is display-only.
+The sections below that describe 1M entry triggers, 3M synchronization, selectable MTF strategy cascades, or Wyckoff entry gates are historical documentation and do not describe the current fixed cascade.
 
-# EEYHYDRO — Crypto Futures MTF Scanner & Execution
+## EEYHYDRO pure 5M EMA2/EMA4 entry → 15M primary / 30M fallback exit
 
-MEXC supplies the scanner market data. Paper mode is available; live execution is separately controlled by the selected exchange and `LIVE_TRADING` environment setting. Live orders require exchange credentials and exchange-side protection verification.
-
-## EEYHYDRO 1m Wyckoff → 15m EMA2/EMA6 → 1h Authority
-
-- **1m = earliest Wyckoff structure detector:** LONG needs Spring or bullish breakout + retest; SHORT needs Upthrust or bearish breakdown + retest. Otherwise WAIT.
-- **15m = EMA2/EMA6 confirmation:** a genuine closed-candle cross in the requested direction must occur within the latest 3 completed 15m candles, and EMA2 must remain correctly aligned with EMA6.
-- **1h = final direction authority:** Wyckoff swing structure must be Markup for LONG or Markdown for SHORT. RANGE, unknown, missing data or opposite direction means WAIT.
-- **1m EMA crossover remains the actual entry trigger.** This MTF/Wyckoff logic is entry permission only; open-position exit/reversal management is unchanged.
-- All confirmation uses fully closed candles to avoid intrabar repainting. A 1m breakout cannot override a contrary or neutral 1h authority.
+- **5M = sole actual entry trigger:** enter on a confirmed, fully closed 5M EMA2/EMA4 crossover. No 1M, 3M or 1H market-direction filter is applied.
+- **1H = context monitor only:** its EMA relationship may be displayed, but it never blocks a 5M entry.
+- **15M = primary EMA exit:** a confirmed opposite EMA2/EMA4 crossover closes the open position.
+- **1M = display/monitor chart:** shows 1H context, 5M entry state, 15M exit state, active position, entry/SL/TP price lines and live P/L. A 1M cross is display-only.
+- **No 1M or 3M gate and no 3M synchronization.** Wyckoff remains warning-only and does not veto EMA entries.
+- **Wall Cross / Sideways Cross:** advisory warnings only; they never block entries. News Cross and Sweep Cross are not wired as automated detectors in this release and must not be treated as active filters.
+- 5M entry and 15M/30M exit confirmations use fully closed candles; 1H is monitor-only.
 
 ## Bug-fix update (scanner / timeframe / market data)
 - **Scanner log crash fixed**: the `Scanner updated [...]` line was missing its timeframe argument (`TypeError: %d format`). It now logs the active timeframe label and can never fail or mark a scan as failed.
-- **Dashboard stuck on "Connecting to MEXC..." and empty timeframe selector**: root cause was `index.html` missing the `TP Multiplier` input (`#tp-multiplier`), which crashed the page script before the first refresh. The input is restored, a missing element can no longer stop the boot, and the timeframe selector (1m, 3m, 5m, 15m, 30m, 1h, 4h, 1d, 1w, 1M) is built immediately and saved in the database (the scanner reads it on every scan).
+- **Dashboard timeframe selector**: the chart display selector includes 1m, 3m, 5m, 15m, 30m, 1h, 4h, 1d, 1w and 1M. It affects chart display only; the scanner entry timeframe is fixed at 5m.
 - **MEXC market data**: ticker failures now show a readable reason (HTTP 403/429/5xx, timeout, DNS/proxy, bad JSON, empty list) in the dashboard and Top Gainers instead of an empty list. During a short outage the dashboard shows cached prices (max `TICKER_STALE_MAX_SECONDS`, default 120) with a warning; the scanner and orders never use stale prices. Failed polls back off 3 s (30 s on rate limit).
 - **S&R anti-wall no longer blocks everything**: it used to check every higher timeframe at once. It now checks ONE filter timeframe per entry timeframe: 1m→5m, 3m→5m, 5m→15m, 15m→30m, 30m→1h, 1h→4h, 4h→1d, 1d→1w, 1w→1M (`SR_FILTER_TF` in app.py).
 - **Supertrend info in skipped signals**: when S&R blocks an entry, the Supertrend filter (if ON) is still evaluated and both verdicts are logged, e.g. `S&R anti-wall: ... | supertrend 15m UP OK (not blocking)` or both blockers together. Passed entries also show the Supertrend direction.
@@ -105,11 +102,11 @@ MEXC supplies the scanner market data. Paper mode is available; live execution i
 | `SCAN_MODE` | favorites | first-start default: `favorites` or `system` (then change it in Settings) |
 | `SYSTEM_TOP_N` | 500 | maximum coins selected by SYSTEM SCANNER MODE (dashboard setting: 1–500) |
 | `SYSTEM_SOURCE` | gainers | first-start default: `gainers`, `losers`, `turnover` or `new` (then change it in Settings) |
-| `EMA_FAST` / `EMA_SLOW` | 5 / 10 | first-start defaults, then change them in Settings |
-| `EXIT_MODE` / `TP_RR` | reverse / 0.9 | first-start defaults: `reverse`, `tp` or `both`; TP ratio (Settings offers 0.9 and 1.8) |
+| `EMA_FAST` / `EMA_SLOW` | 2 / 4 | first-start defaults, then change them in Settings |
+| `EXIT_MODE` / `TP_RR` | reverse / 1.5 | first-start defaults: `reverse`, `tp` or `both`; TP ratio (Settings offers 0.9 and 1.8) |
 | `SYSTEM_KLINE_BUDGET_PER_SCAN` | 80 | candle requests per scan in SYSTEM SCANNER MODE |
 | `FETCH_WORKERS` | 4 | parallel candle downloads (all still pass the rate gate) |
-| `SIGNAL_TIMEFRAME` | Min15 | Min1 / Min3 / Min5 / Min15 / Min30 / Min60 / Hour4 / Day1 / Week1 / Month1 |
+| `SIGNAL_TIMEFRAME` | Min1 | Chart display preference only; the scanner entry timeframe is fixed at confirmed 5M |
 | `TREND_FILTER` / `CHOP_FILTER` / `VOLUME_FILTER` | false | switch each filter on/off |
 | `TREND_TIMEFRAME` | Min60 | `Min60` = 1 hour (also `Min15`, `Min5`, `Min30`, `Hour4`) |
 | `TREND_EMA_PERIOD` | 50 | |
@@ -220,42 +217,21 @@ the scanner (System + Favorites), `/api/markets` and `/api/contracts`. Detection
 - **`MAX_SAME_SIDE=3` (default)**: at most 3 bot positions on the same side at once (0 = off). Manual orders ignore it.
 - Tests: `python test_risk_atr.py`.
 
-## Configurable entry timeframe + EMA trend filter
-- **Entry timeframe** is selectable again in Settings (1m ... 1M). Set `LOCK_ENTRY_TF=1` to pin it to 3m like before. 1m/3m entries keep the 5m Supertrend; other timeframes use the next higher one (or your choice, must be higher than the entry). SL / TP use the 5m ATR for 1m-5m entries and the entry timeframe's own ATR(14) above that.
-- **EMA trend filter** (Settings > Filters, default OFF; `EMA_FILTER=true` for first start): EMA period (default 100), EMA timeframe ("Same as entry" = each entry timeframe uses its own EMA, or any fixed timeframe) and a mode:
-  - `counter` (default): LONG only when price is BELOW the EMA, SHORT only when price is ABOVE it.
-  - `with`: LONG only ABOVE the EMA, SHORT only BELOW it.
-  Uses fully closed candles only. Entries only, exits are never blocked. Tests: `python test_ema_filter.py`.
+## Historical strategy notes (not active)
 
-## Authoritative EMA 2/6 MTF strategy (Wyckoff warning-only)
+The older configurable timeframe, EMA trend-filter, 1M-trigger, 3M synchronization, and Wyckoff-gated strategy descriptions below this release note are retired. They are retained only as historical context and are not part of the active strategy.
 
-The live entry decision is EMA-led. Wyckoff phase/event readings are advisory only and never veto an otherwise valid EMA entry or select LONG/SHORT direction.
+## Current EMA 2/4 MTF strategy
 
-- **Macro timeframe:** the configured macro EMA timeframe (1H for the recommended INTRADAY preset; 15M for SCALP; 4H for SWING). The configured EMA fast/slow pair must align with the intended direction.
-- **Setup timeframe:** the configured setup EMA timeframe (5M for SCALP/INTRADAY; 15M for SWING). The same EMA pair must align. No Spring, Upthrust, breakout/retest, liquidity sweep, or ARMED Wyckoff setup is required.
-- **3M:** the same EMA pair must align with the intended direction as the intermediate direction filter.
-- **1M:** a fresh, confirmed crossover of the same EMA pair is the entry trigger. A crossover is detected from completed 1M candles only.
-- **Synchronization:** by default (`SYNC_ENTRY_3M=true`), a flat symbol waits for the 3M candle boundary. The 1M cross must still hold on the boundary candle; otherwise the pending entry is discarded. Set `SYNC_ENTRY_3M=false` only to restore immediate confirmed-1M-close entry.
-- **Exit:** a confirmed opposite EMA crossover on the configured exit timeframe closes the position (15M for the recommended presets). Opposite 1M/3M crosses are HOLD signals, not position exits.
-- **Wyckoff monitor:** closed-candle 5M/15M/1H phase and swing-proximity warnings are logged/displayed as context only. They do not change entry permission, direction, or the EMA exit rule. Separately configured range/zone-based TP targeting remains an exit-target feature, not a Wyckoff entry gate.
-- **Risk:** existing SL, TP, trailing stop, profit-lock, liquidation-distance, and exchange-side protection settings remain separate from the EMA entry decision.
+- **EMA default:** EMA 2/4 is the default shared pair on every timeframe used by the strategy. It remains user-configurable in Settings.
+- **Entry:** only a confirmed, fully closed 5M EMA2/EMA4 crossover can open a position. No 1M, 3M, or 1H direction filter; no pullback requirement; no 1M/3M synchronization.
+- **Primary exit:** confirmed opposite EMA2/EMA4 crossover on 15M.
+- **Fallback exit:** confirmed opposite EMA2/EMA4 crossover on 30M if the 15M exit has not already closed the position.
+- **Reverse:** after exit, a new position requires a fresh opposite 5M cross while flat. A 5M opposite cross does not close an already-open position.
+- **Warnings:** Wall Cross uses the nearest 15M support/resistance obstacle in the 1H context direction; Sideways Cross counts EMA2/EMA4 crosses over the last 30 completed 5M candles and warns at 3+. Both are advisory only and never block entries. Wyckoff and 1H are monitor-only. News Cross and Sweep Cross detectors are not implemented in this release; do not treat them as active automated filters. The Disappearing Cross safeguard is the confirmed closed-5M-candle requirement.
+- **Risk:** stop loss remains independent of EMA exits. For Bybit-family accounts, the adapter sends a position-level exchange trading-stop request and verifies the actual position reports the requested SL. If verification fails, it attempts an emergency close and raises a hard error rather than silently accepting an unprotected trade.
 
-The selected EMA periods are shared across macro, setup, 3M direction, 1M trigger, and configured exit checks. The recommended preset uses EMA 2/6. The macro/setup/exit timeframe selections remain configurable; this does not change the EMA 2/6 calculation or the 1M trigger / 3M synchronization lifecycle.
-
-Focused offline regression: `python test_final_mtf_strategy.py` and `python test_wyckoff_warning_only.py`.
-
-
-## Entries synced to the 3m candle close
-- The 1m EMA cross is still read on the CLOSED 1m candle only, but a flat symbol no longer enters on the cross candle. The cross waits (pending) and the entry is evaluated only on the 1m candle that closes the 3m candle (3m boundary), at that candle's close price.
-- On that boundary candle the cross must still hold (fast vs slow on the right side); if it reversed, nothing is entered. A cross older than one 3m window expires. If the cross candle itself closes the 3m candle it enters right away.
-- A pending cross shows in the dashboard decision as `WAIT_3M_CLOSE`. The direction-lock is still released immediately by a confirmed opposite cross while flat.
-- Open positions are unchanged (opposite crosses are still IGNORED / never an exit).
-- The ARMED-setup refresh now uses a cutoff at the 1m signal close, so the setup timeframe is never newer than the signal.
-- Switch: `SYNC_ENTRY_3M=true` (default). Set `SYNC_ENTRY_3M=false` for the old immediate-on-1m-close entry. Tests: `test_sync_entry.py`.
-
-### EMA-led Wyckoff warning monitor (updated)
-
-Wyckoff is monitored on closed 5m, 15m, and 1h candles for RANGE/CHOP and proximity to confirmed swing HIGH/LOW levels. These readings are advisory warnings only; the EMA cascade alone controls entry permission and direction. Macro, setup and exit timeframes follow the selected preset/settings. The 1m confirmed cross remains the trigger, with optional-by-default 3m candle-close synchronization. Existing stop, target, trailing and profit-lock protections remain independent.
+Focused offline check: `python test_final_mtf_strategy.py`.
 
 ## Universal exchange account registry (read-only)
 
@@ -274,4 +250,4 @@ The universal dashboard account registry remains optional/read-only; live execut
 - When LIVE_TRADING is enabled, a failed balance or position sync now reports `LIVE DATA UNAVAILABLE`; it does not substitute the PAPER $1,000 seed.
 - Live balance/position payloads include sync timestamps and last-success timestamps on failed reads.
 - `LIVE_STARTUP_SYNC_SECONDS` (default 30) gates live entries after deployment/restart. Each symbol's latest completed candle is baselined and cannot be replayed as a new signal. Existing signal uniqueness remains in place.
-- The patch does not change EMA 2/6 MTF strategy logic or risk calculations.
+- The patch retains the current EMA 2/4 pure-5M strategy and risk calculations.

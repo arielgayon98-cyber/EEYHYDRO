@@ -48,12 +48,12 @@ DEFAULT_WATCHLIST = os.getenv("WATCHLIST", "BTC_USDT,ETH_USDT,SOL_USDT")
 # timeframe key -> (candle seconds, label). Min3 is built from 1m candles (MEXC has no 3m); the others are native.
 SIGNAL_TFS = {"Min1": (60, "1m"), "Min3": (180, "3m"), "Min5": (300, "5m"), "Min15": (900, "15m"), "Min30": (1800, "30m"),
               "Min60": (3600, "1h"), "Hour4": (14400, "4h"), "Day1": (86400, "1d"), "Week1": (604800, "1w"), "Month1": (2592000, "1M")}
-DEFAULT_TIMEFRAME = os.getenv("SIGNAL_TIMEFRAME", "Min3")
+DEFAULT_TIMEFRAME = os.getenv("SIGNAL_TIMEFRAME", "Min1")
 if DEFAULT_TIMEFRAME not in SIGNAL_TFS:
-    DEFAULT_TIMEFRAME = "Min15"
+    DEFAULT_TIMEFRAME = "Min1"
 # Legacy trading-style definitions are retained only for database migration compatibility.
-# Active strategy: configured macro-TF EMA bias -> configured setup-TF EMA alignment ->
-# 3m EMA direction -> confirmed 1m EMA crossover entry. Wyckoff is warning-only; configured exit-TF opposite cross exits.
+# Active strategy: pure confirmed 5m EMA2/4 cross entry -> 15m primary / 30m fallback opposite-cross exit; 1m and 1h are monitor-only.
+# The 1m chart is monitoring/display only; Wyckoff is warning-only.
 TRADE_STYLES = {"scalp": ("Scalp", "Min15", "Min5", "Min1"),
                 "intraday": ("Intraday", "Min60", "Min15", "Min1"),
                 "swing": ("Swing", "Hour4", "Min60", "Min1")}
@@ -63,7 +63,7 @@ STYLE_CASCADE = {"scalp": ("Min15", "Min5"),
                  "swing": ("Hour4", "Min60", "Min15")}
 def style_cascade():
     # One authoritative cascade for scanner, chart and dashboard.
-    return ("Min60", "Min15", "Min3")
+    return ("Min60", "Min5", "Min15")
 def style_main_tf():
     return "Min60"
 # Wyckoff mode: "trend" = trade only WITH the Wyckoff trend (Markup / Markdown) of every timeframe, the main timeframe decides;
@@ -88,20 +88,18 @@ DEFAULT_WYCKOFF_MODE = os.getenv("WYCKOFF_MODE", "both").strip().lower()
 if DEFAULT_WYCKOFF_MODE not in WYCKOFF_MODES:
     DEFAULT_WYCKOFF_MODE = "both"
 MAIN_TREND_VETO = os.getenv("MAIN_TREND_VETO", "true").strip().lower() not in ("0", "false", "no", "off")
-# Macro bias timeframe for the EMA2/6 direction filter in mtf_trend_check: "Hour4" (default) or "Min60" (old behaviour).
-# Allowed: "Min15", "Min60", "Hour4".
-MACRO_BIAS_TF = "Min60"  # fixed main trend filter: confirmed 1h EMA2/6
+# 1h EMA2/4 is context-only; it never gates a 5m entry.
+MACRO_BIAS_TF = "Min60"  # display/monitor context only
 MACRO_TF_CHOICES, SETUP_TF_CHOICES, EXIT_TF_CHOICES = ("Min15", "Min60", "Hour4"), ("Min5", "Min15"), ("Min5", "Min15")
 if MACRO_BIAS_TF not in MACRO_TF_CHOICES:
     MACRO_BIAS_TF = "Min15"
-# Setup timeframe EMA alignment: "Min15" or "Min5". Wyckoff structure is advisory only and does not gate entries.
+# Fixed 5m entry timeframe; Wyckoff structure is advisory only and does not gate entries.
 SETUP_TF = os.getenv("SETUP_TF", "Min5")
 if SETUP_TF not in ("Min5", "Min15"):
     SETUP_TF = "Min5"
-# Timeframe whose confirmed opposite EMA cross closes a position: "Min15" (default) or "Min5".
-EXIT_TF = "Min15"  # fixed primary exit: confirmed 15m opposite EMA2/6 cross
-if EXIT_TF not in ("Min5", "Min15"):
-    EXIT_TF = "Min15"
+# Fixed primary/fallback exit monitors. First confirmed opposite cross on 15m or 30m closes the position.
+EXIT_TF = "Min15"  # primary TP cross
+EXIT_FALLBACK_TF = "Min30"  # fallback TP cross when 15m has not crossed
 MAIN_TREND_TF = os.getenv("MAIN_TREND_TF", "Min60")
 if MAIN_TREND_TF not in SIGNAL_TFS:
     MAIN_TREND_TF = "Min60"
@@ -115,9 +113,9 @@ DEFAULT_EMA100_BREAK = os.getenv("EMA100_BREAK", "0").strip().lower() not in ("0
 DEFAULT_TRADE_STYLE = os.getenv("TRADE_STYLE", "intraday").strip().lower()
 if DEFAULT_TRADE_STYLE not in TRADE_STYLES:
     DEFAULT_TRADE_STYLE = "intraday"
-# Active entries use configured macro/setup EMA alignment + 3m direction + confirmed 1m cross. EMA100 and Supertrend are retired.
+# Active entries: pure confirmed 5m EMA2/4 cross. No 1m/3m/1h market-direction entry filters.
 LOCK_STRATEGY_TF = os.getenv("LOCK_STRATEGY_TF", "1").strip().lower() not in ("0", "false", "no", "off")
-LOCKED_TF, LOCKED_ST_TF = "Min3", "Min5"  # LOCKED_ST_TF retained for legacy DB compatibility; unused
+LOCKED_TF, LOCKED_ST_TF = "Min5", "Min5"  # LOCKED_ST_TF retained for legacy DB compatibility; unused
 LOCK_ENTRY_TF = False   # trigger timeframe follows the trading style chosen in the dashboard (or can be set manually)
 REMOVED_FILTER_FLAGS = ("trend_filter", "chop_filter", "volume_filter", "sr_filter", "btc_filter")
 REMOVED_FILTER_KEYS = set(REMOVED_FILTER_FLAGS) | {"trend_timeframe", "trend_ema", "min_ema_gap_pct", "adx_period", "adx_min",
@@ -126,7 +124,7 @@ if LOCK_ENTRY_TF:
     DEFAULT_TIMEFRAME = LOCKED_TF
 CURRENT_TF = {"label": SIGNAL_TFS[DEFAULT_TIMEFRAME][1]}
 # Snapshot of the strategy settings used by the scan that is running right now (refreshed at the start of every scan).
-CURRENT_STRAT = {"fast": 2, "slow": 6, "exit_mode": "reverse", "tp_rr": 0.9, "tp_multiplier": 1.0, "sys_source": "gainers"}
+CURRENT_STRAT = {"fast": 2, "slow": 4, "exit_mode": "reverse", "tp_rr": 0.9, "tp_multiplier": 1.0, "sys_source": "gainers"}
 # ---- Scanner mode (changeable in the dashboard > Settings):
 #   "favorites" = scan only your favorites (max WATCH_MAX)   |   "system" = scan EVERY MEXC USDT futures contract,
 #   including coins that are listed on MEXC later (the contract list is re-read from MEXC all the time).
@@ -152,18 +150,18 @@ def _env_int(name, default):
     except ValueError:
         return default
 DEFAULT_EMA_FAST = _env_int("EMA_FAST", 2)
-DEFAULT_EMA_SLOW = _env_int("EMA_SLOW", 6)
+DEFAULT_EMA_SLOW = _env_int("EMA_SLOW", 4)
 if not (EMA_FAST_MIN <= DEFAULT_EMA_FAST < DEFAULT_EMA_SLOW <= EMA_SLOW_MAX):
-    DEFAULT_EMA_FAST, DEFAULT_EMA_SLOW = 2, 6
+    DEFAULT_EMA_FAST, DEFAULT_EMA_SLOW = 2, 4
 EXIT_MODES = ("reverse", "tp", "both", "tp_lock")
 #   "tp_lock" = legacy TP-lock mode retained for compatibility. The persistent
 #   per-symbol direction lock now applies to every exit mode: after a side closes,
-#   that same side cannot re-enter until a confirmed opposite 1m cross while flat.
+#   that same side cannot re-enter until a confirmed opposite 5m cross while flat.
 def _has_tp(mode): return mode in ("tp", "both", "tp_lock")
 def _ignores_opposite_cross(mode): return mode in ("tp", "tp_lock")
-DEFAULT_EXIT_MODE = os.getenv("EXIT_MODE", "tp").strip().lower()   # recommended INTRADAY setup: TP target + 15M EMA exit
+DEFAULT_EXIT_MODE = os.getenv("EXIT_MODE", "reverse").strip().lower()   # cross-only: 15m primary / 30m fallback; no fixed TP target
 if DEFAULT_EXIT_MODE not in EXIT_MODES:
-    DEFAULT_EXIT_MODE = "tp"
+    DEFAULT_EXIT_MODE = "reverse"
 TP_RR_OPTIONS = (0.9, 1.5, 1.8, 2.0, 3.0)          # the two presets shown in Settings: TP at 1:0.9 or 1:1.8 (reward : risk)
 try:
     DEFAULT_TP_RR = float(os.getenv("TP_RR", "1.5"))
@@ -340,17 +338,32 @@ def init_db():
         c.execute("""CREATE TABLE IF NOT EXISTS limit_orders (
             id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, side TEXT NOT NULL,
             margin REAL NOT NULL, leverage INTEGER NOT NULL, limit_price REAL NOT NULL, created_at TEXT NOT NULL)""")
-        # One-time strategy migration: switch the old EMA defaults to EMA2/EMA6.
+        # One-time strategy migration: set the original factory default to EMA2/EMA6, then migrate the former factory pair to EMA2/EMA4.
         # Do not touch exit_mode or any position/reversal state.
         migrated = c.execute("SELECT value FROM settings WHERE key='wyckoff_ema26_migrated'").fetchone()
         if not migrated:
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('ema_fast','2')")
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('ema_slow','6')")
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('wyckoff_ema26_migrated','1')")
+        # New default migration: update only the previous factory default 2/6 to 2/4.
+        # Any user-customized EMA pair is preserved.
+        if not c.execute("SELECT 1 FROM settings WHERE key='ema24_default_migrated'").fetchone():
+            old_fast = c.execute("SELECT value FROM settings WHERE key='ema_fast'").fetchone()
+            old_slow = c.execute("SELECT value FROM settings WHERE key='ema_slow'").fetchone()
+            if old_fast and old_slow and old_fast[0] == '2' and old_slow[0] == '6':
+                c.execute("UPDATE settings SET value='4' WHERE key='ema_slow'")
+            c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('ema24_default_migrated','1')")
         # One-time: move TP reward:risk to 1.5. Runs once, so a value chosen later in Settings is kept.
         if not c.execute("SELECT 1 FROM settings WHERE key='tp_rr_15_migrated'").fetchone():
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('tp_rr','1.5')")
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('tp_rr_15_migrated','1')")
+        # One-time migration to cross-only exits: 15m primary / 30m fallback, no fixed TP target.
+        # Convert the old factory default "tp" only; preserve other explicitly selected modes.
+        if not c.execute("SELECT 1 FROM settings WHERE key='cross_only_exit_default_migrated'").fetchone():
+            old_exit = c.execute("SELECT value FROM settings WHERE key='exit_mode'").fetchone()
+            if old_exit and old_exit[0] == 'tp':
+                c.execute("UPDATE settings SET value='reverse' WHERE key='exit_mode'")
+            c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('cross_only_exit_default_migrated','1')")
         pos_cols = {r["name"] for r in c.execute("PRAGMA table_info(positions)").fetchall()}
         if "tp_price" not in pos_cols:
             c.execute("ALTER TABLE positions ADD COLUMN tp_price REAL")
@@ -1101,23 +1114,29 @@ def get_filter_settings():
     return out
 
 def evaluate_filters(sym, signal, closed, curr5, curr10, price):
-    """Returns (passed, note). The BTC market direction gate runs FIRST (cheap, no per-coin request) and blocks every
-    entry that disagrees with BTC; only then the other filters (volume, chop, S&R, trend, Supertrend) are evaluated.
-    All enabled filters must agree. The verdict is kept in LAST_DECISION for the dashboard."""
-    fs = get_filter_settings()
+    """No directional filters: a confirmed closed 5m EMA2/EMA4 cross is sufficient.
+
+    1m and 3m are not entry filters or synchronization gates. 1h is monitor-only.
+    Position limits, direction lock, data integrity, and SL/risk checks remain
+    execution-safety controls and are not market-direction filters.
+    """
     _EVAL_CTX.clear()
-    # BTC/Supertrend composite gate and EMA100 filter removed; the multi-timeframe Wyckoff check is the active confirmation.
-    bias, text = None, ""
-    signal_close_time = int(closed[-1]["time"]) + SIGNAL_TFS["Min1"][0]
-    passed, note = _evaluate_other_filters(sym, signal, closed, curr5, curr10, price, as_of=signal_close_time)
-    if passed:
-        record_decision(sym, signal, True, "", "", bias)
-        return True, note + (f" | {text}" if text else "")
-    code = "FILTER_BLOCKED"
-    record_decision(sym, signal, False, code, note, bias)
-    return False, note
+    fast, slow = get_strategy()["fast"], get_strategy()["slow"]
+    note = f"PURE 5m EMA{fast}/{slow} confirmed crossover; no 1m/3m/1h entry filter"
+    record_decision(sym, signal, True, "", "", None)
+    return True, note
 
 _ema_cache = {}
+_live_1h_cache = {}  # short TTL so the live 1h master direction stays responsive without refetching every scan
+
+def fetch_live_1h_candles(symbol, count=120):
+    now = time.time()
+    hit = _live_1h_cache.get(symbol)
+    if hit and now - hit[0] < 5.0:
+        return hit[1]
+    candles = fetch_candles(symbol, "Min60", count)
+    _live_1h_cache[symbol] = (now, candles)
+    return candles
 
 def fetch_closed_candles(symbol, tf, count, as_of=None):
     """Return fully closed candles. When as_of is supplied, never include candles closing after that signal timestamp."""
@@ -1357,7 +1376,7 @@ def hierarchical_market_check(sym, signal):
 
 
 def get_ema100_break():
-    """Retired legacy filter. The fixed strategy enters on the confirmed 1m EMA cross."""
+    """Retired legacy filter. The fixed strategy enters on the confirmed 5m EMA cross."""
     return False
 
 
@@ -1547,65 +1566,28 @@ def log_wyckoff_monitor(sym, as_of=None):
 
 
 def mtf_trend_check(sym, signal, as_of=None, price=None):
-    """Core entry gate (EMA only): confirmed configured macro-TF EMA2/6 bias, confirmed setup-TF EMA2/6,
-    then confirmed 3m EMA2/6 alignment. The confirmed 1m EMA2/6 cross is the actual entry trigger.
-    Wyckoff and the legacy trend/volume/chop/S&R/BTC/Supertrend/EMA100 filters are not consulted.
+    """Pure 5m EMA2/EMA4 cross entry permission.
+
+    The caller has already detected the confirmed, fully closed 5m crossover.
+    1m and 3m are never consulted; 1h is context/monitoring only and never
+    blocks an otherwise valid 5m cross.
     """
     side = "BUY" if signal == "LONG" else "SELL"
-    want_up = signal == "LONG"
     ema_fast, ema_slow = get_strategy()["fast"], get_strategy()["slow"]
-
-    def aligned(tf, label):
-        candles = fetch_closed_candles(sym, tf, 120, as_of=as_of)
-        closes = [c["close"] for c in candles]
-        fast_line, slow_line = ema(closes, ema_fast), ema(closes, ema_slow)
-        if len(closes) < max(8, ema_slow + 2) or not fast_line or not slow_line:
-            return False, f"{label} EMA{ema_fast}/{ema_slow}: not enough confirmed candles; WAIT", candles
-        ok = fast_line[-1] > slow_line[-1] if want_up else fast_line[-1] < slow_line[-1]
-        if not ok:
-            return False, f"{label} EMA{ema_fast}/{ema_slow} is not aligned for {side}; WAIT", candles
-        return True, f"{label} EMA{ema_fast}/{ema_slow} aligned", candles
-
-    # Macro (trend) bias: follows the active preset (Scalp 15M, Intraday 1H, Swing 4H).
-    try:
-        ok, note, _ = aligned(macro_tf(), tf_lbl(macro_tf()))
-        if not ok:
-            return False, note
-    except Exception as exc:
-        return False, f"{tf_lbl(macro_tf())} EMA trend data unavailable: {exc}; WAIT"
-
-    # Setup timeframe (default 5m): EMA alignment only. Wyckoff is no longer part of the entry decision.
-    try:
-        ok, note, _ = aligned(setup_tf(), tf_lbl(setup_tf()))
-        if not ok:
-            return False, note
-    except Exception as exc:
-        return False, f"{tf_lbl(setup_tf())} EMA setup unavailable: {exc}; WAIT"
-
-    # 3m direction alignment; the confirmed 1m cross remains the trigger.
-    try:
-        ok, note, _ = aligned("Min3", "3m")
-        if not ok:
-            return False, note
-    except Exception as exc:
-        return False, f"3m EMA{ema_fast}/{ema_slow} unavailable: {exc}; WAIT"
-
-    return True, (f"{side} permission: {tf_lbl(macro_tf())} EMA{ema_fast}/{ema_slow} macro aligned | "
-                  f"{tf_lbl(setup_tf())} EMA{ema_fast}/{ema_slow} aligned | "
-                  f"3m EMA{ema_fast}/{ema_slow} aligned | 1m EMA{ema_fast}/{ema_slow} confirmed cross trigger")
+    return True, (f"PURE 5m EMA{ema_fast}/{ema_slow} confirmed crossover: {side} entry allowed; "
+                  "no 1m/3m/1h entry filter")
 
 
 def entry_path(sym, signal, as_of=None, price=None):
-    """Configured macro-TF EMA -> setup-TF EMA -> 3m EMA -> confirmed 1m EMA cross entry (Wyckoff warning-only)."""
+    """The confirmed 5m EMA2/EMA4 crossover is the sole directional entry trigger."""
     ok, note = mtf_trend_check(sym, signal, as_of=as_of, price=price)
-    return ("trend", note) if ok else (None, note)
+    return ("5m_cross", note) if ok else (None, note)
 
 
 def mtf_wyckoff_check(sym, signal, as_of=None, price=None):
-    """Entry gate: synchronized macro/setup/direction filters evaluated as of the 1m signal close."""
+    """Compatibility wrapper: Wyckoff is warning-only and never gates EMA entries."""
     path, note = entry_path(sym, signal, as_of=as_of, price=price)
     return path is not None, note
-
 
 def mtf_reversal_check(sym, signal):
     """Reversal mode (older): multi-timeframe Wyckoff Spring / Upthrust / breakout gate. Uses closed candles only.
@@ -1776,7 +1758,7 @@ def structure_trade_levels(symbol, side, entry, st=None):
 
 
 def _evaluate_other_filters(sym, signal, closed, curr5, curr10, price, as_of=None):
-    """The 1m EMA crossover triggers entry; all higher-timeframe checks are frozen at that close time."""
+    """The confirmed 5m EMA crossover is the sole market-direction entry trigger; 1h is monitor-only."""
     return mtf_wyckoff_check(sym, signal, as_of=as_of, price=price)
 
 
@@ -2131,8 +2113,8 @@ def _close(c, symbol, price, reason):
                p["margin"], p["leverage"], p["entry"], p["opened_at"], duration_seconds, share_pnl, roi_pct))
     c.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
     log.info(("LIVE" if p["live"] else "PAPER") + " CLOSE %s %s net_pnl=%s price=%s", p["side"], symbol, net, price)
-    # Persistent per-symbol direction lock applies to every exit mode.  A side
-    # that has just closed cannot re-enter until a confirmed opposite 1m cross
+    # Persistent per-symbol direction lock applies to every exit mode. A side
+    # that has just closed cannot re-enter until a confirmed opposite 5m cross
     # arrives while the symbol is flat.  Store it in SQLite in the same close
     # transaction so TP, SL, trailing, MTF exit and manual close all behave alike.
     c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", ("lock:" + symbol, p["side"]))
@@ -2296,12 +2278,8 @@ def check_risk(prices):
             break
     return closed
 
-def fifteen_minute_exit_confirmed(symbol, position_side, opened_at=None):
-    """Find any fully closed opposing EMA cross since this position opened.
-
-    Looking back from opened_at (rather than only the newest pair) makes the
-    exit durable across restarts, API cooldowns and missed scan intervals.
-    """
+def ema_timeframe_exit_confirmed(symbol, position_side, timeframe, opened_at=None):
+    """Find a fully closed opposing EMA cross on `timeframe` since this position opened."""
     opened_ts = None
     if opened_at:
         try:
@@ -2311,9 +2289,9 @@ def fifteen_minute_exit_confirmed(symbol, position_side, opened_at=None):
                 opened_ts = float(opened_at)
             except (TypeError, ValueError):
                 opened_ts = None
-    # Request enough candles to cover the position lifetime (within the exchange history window).
-    count = min(2000, max(240, int((time.time() - opened_ts) / SIGNAL_TFS[exit_tf()][0]) + 4)) if opened_ts else 240
-    candles = fetch_closed_candles(symbol, exit_tf(), count)
+    seconds = SIGNAL_TFS[timeframe][0]
+    count = min(2000, max(240, int((time.time() - opened_ts) / seconds) + 4)) if opened_ts else 240
+    candles = fetch_closed_candles(symbol, timeframe, count)
     closes = [c["close"] for c in candles]
     fast_period, slow_period = get_strategy()["fast"], get_strategy()["slow"]
     fast_raw, slow_raw = ema(closes, fast_period), ema(closes, slow_period)
@@ -2323,7 +2301,7 @@ def fifteen_minute_exit_confirmed(symbol, position_side, opened_at=None):
     slow = [None] * (slow_period - 1) + slow_raw
     for i in range(1, len(candles)):
         candle_ts = float(candles[i].get("time", 0) or 0)
-        if opened_ts is not None and candle_ts + SIGNAL_TFS[exit_tf()][0] <= opened_ts:
+        if opened_ts is not None and candle_ts + seconds <= opened_ts:
             continue
         if fast[i-1] is None or slow[i-1] is None or fast[i] is None or slow[i] is None:
             continue
@@ -2334,9 +2312,14 @@ def fifteen_minute_exit_confirmed(symbol, position_side, opened_at=None):
     return False
 
 
+def fifteen_minute_exit_confirmed(symbol, position_side, opened_at=None):
+    """Compatibility wrapper for the primary 15m opposite-cross exit."""
+    return ema_timeframe_exit_confirmed(symbol, position_side, "Min15", opened_at)
+
+
 def one_hour_opposite_warning(symbol, position_side):
-    """True when the configured closed macro-TF EMA alignment opposes a position; warning only, never an exit."""
-    candles = fetch_closed_candles(symbol, macro_tf(), 120)
+    """True when the live 1h EMA2/4 relationship opposes a position; warning only, never an exit."""
+    candles = fetch_live_1h_candles(symbol, 120)  # live 1h EMA relationship, including the forming candle
     closes = [c["close"] for c in candles]
     fast_period, slow_period = get_strategy()["fast"], get_strategy()["slow"]
     fast, slow = ema(closes, fast_period), ema(closes, slow_period)
@@ -2346,23 +2329,34 @@ def one_hour_opposite_warning(symbol, position_side):
 
 
 def manage_mtf_exits(prices):
-    """1m/3m crosses do not close positions; 15m confirmed opposite cross exits.
-    1h opposite alignment is a macro warning only. SL, TP, trailing and liquidation
-    checks remain independent emergency/risk protections."""
+    """1m/5m crosses never close an active position. First confirmed opposite 15m
+    cross (primary) or 30m cross (fallback) closes it. 1h is warning-only. Each
+    timeframe is checked independently so a temporary 15m data failure does not
+    disable the 30m fallback or exchange-side risk protection."""
     for pos in get_positions():
         symbol, side = pos["symbol"], pos["side"]
         if symbol not in prices:
             continue
+        opened_at = pos.get("opened_at")
         try:
             if one_hour_opposite_warning(symbol, side):
-                log.warning("%s MACRO REVERSAL WARNING for %s %s: closed EMA alignment is opposite; position remains open pending %s exit confirmation or risk protection", tf_lbl(macro_tf()), side, symbol, tf_lbl(exit_tf()))
-            if fifteen_minute_exit_confirmed(symbol, side, pos.get("opened_at")):
-                paper_close(symbol, prices[symbol],
-                            f"{tf_lbl(exit_tf())} confirmed opposite EMA2/EMA6 crossover (MTF position exit)")
+                log.warning("1h MACRO REVERSAL WARNING for %s %s: position remains open pending confirmed 15m/30m exit or risk protection", side, symbol)
         except RateLimited:
             raise
         except Exception as exc:
-            log.warning("MTF exit/warning confirmation unavailable for %s: %s", symbol, exc)
+            log.warning("1h warning unavailable for %s (exit checks continue): %s", symbol, exc)
+        exit_reason = None
+        for timeframe, label in (("Min15", "15m primary"), ("Min30", "30m fallback")):
+            try:
+                if ema_timeframe_exit_confirmed(symbol, side, timeframe, opened_at):
+                    exit_reason = f"{label} confirmed opposite EMA crossover (MTF TP exit)"
+                    break
+            except RateLimited:
+                raise
+            except Exception as exc:
+                log.warning("%s EMA exit confirmation unavailable for %s; continuing to next exit timeframe: %s", label, symbol, exc)
+        if exit_reason:
+            paper_close(symbol, prices[symbol], exit_reason)
 
 
 def process_signal(symbol, signal, candle_time, e5, e10, volume, price, filters_ok=True, note=""):
@@ -2400,9 +2394,9 @@ def process_signal(symbol, signal, candle_time, e5, e10, volume, price, filters_
         if cur and _ignores_opposite_cross(CURRENT_STRAT["exit_mode"]):
             return finish("IGNORED", f"TP mode: {cur['side']} still open, waiting for TP / SL (opposite cross is not an exit)")
         if cur:
-            # The 1m trigger is noisy: never exit an open position on its opposite cross.
+            # The 5m entry trigger is not an exit trigger: never exit an open position on its opposite cross.
             # The independent 15m monitor above is the only EMA-based exit confirmation.
-            return finish("IGNORED", f"{cur['side']} HOLD: opposite {CURRENT_TF['label']} cross is noise; waiting for confirmed {tf_lbl(exit_tf())} EMA2/EMA6 opposite cross")
+            return finish("IGNORED", f"{cur['side']} HOLD: opposite 5m cross is not the exit rule; waiting for confirmed 15m primary / 30m fallback EMA2/EMA4 opposite cross")
         if not filters_ok:
             prefix = "closed opposite position; " if closed_old else ""
             return finish("SKIPPED", f"{prefix}entry skipped - {note}")
@@ -2484,7 +2478,7 @@ def get_config():
         w = c.execute("SELECT value FROM settings WHERE key='watchlist'").fetchone()
         t = c.execute("SELECT value FROM settings WHERE key='timeframe'").fetchone()
     wl = _clean_list(w["value"].split(",") if w else DEFAULT_WATCHLIST.split(","))
-    tf = t["value"] if t and t["value"] in SIGNAL_TFS else DEFAULT_TIMEFRAME
+    tf = t["value"] if t and t["value"] in SIGNAL_TFS else DEFAULT_TIMEFRAME  # chart display preference only
     if LOCK_ENTRY_TF:
         tf = LOCKED_TF                   # main timeframe is pinned to 3m (LOCK_ENTRY_TF=1)
     return wl, tf
@@ -2514,9 +2508,9 @@ def _tf_settings():
     if out["exit_tf"] not in EXIT_TF_CHOICES: out["exit_tf"] = EXIT_TF
     _tf_cache["t"], _tf_cache["v"] = now, out
     return out
-def macro_tf(): return _tf_settings()["macro_tf"]
-def setup_tf(): return _tf_settings()["setup_tf"]
-def exit_tf(): return _tf_settings()["exit_tf"]
+def macro_tf(): return "Min60"
+def setup_tf(): return "Min5"
+def exit_tf(): return "Min15"
 def tf_lbl(tf): return SIGNAL_TFS[tf][1]
 
 def get_strategy():
@@ -2555,13 +2549,13 @@ def strategy_payload(st=None):
             "tp_options": list(TP_RR_OPTIONS), "tp_multiplier": st["tp_multiplier"], "sys_source": st["sys_source"],
             "sys_sources": [[k, v] for k, v in SYS_SOURCES.items()], "sys_top_n": get_filter_settings()["system_top_n"],
             "sl_pct": STOP_LOSS_PCT, "tp_pct": round((STOP_LOSS_PCT if STOP_LOSS_PCT > 0 else TP_FALLBACK_RISK_PCT) * st["tp_rr"] * st.get("tp_multiplier", 1.0), 4),
-            "strategy_name": "TWE EMA 2/6 MTF Cross Entry", "main_tf": tf_lbl(macro_tf()),
+            "strategy_name": "EEYHYDRO EMA 2/4 MTF Cross Entry", "main_tf": tf_lbl(macro_tf()),
             "macro_tf_key": macro_tf(), "setup_tf_key": setup_tf(), "exit_tf_key": exit_tf(),
-            "mtf": {"macro_tf": tf_lbl(macro_tf()), "setup_tf": tf_lbl(setup_tf()), "exit_tf": tf_lbl(exit_tf()), "direction_tf": "3m", "entry_tf": "1m", "entry_sync_tf": "3m", "entry_sync_enabled": SYNC_ENTRY_3M,
+            "mtf": {"macro_tf": "1h monitor-only", "setup_tf": "5m", "exit_tf": "15m", "fallback_exit_tf": "30m", "direction_tf": None, "entry_tf": "5m", "chart_tf": "1m", "entry_sync_tf": None, "entry_sync_enabled": False,
                     "wyckoff_monitor_tfs": ["5m", "15m", "1h"], "wyckoff_warning_only": True, "wyckoff_entry": False,
                     "ema_fast": st["fast"], "ema_slow": st["slow"],
-                    "setup_logic": "configured macro/setup EMA alignment + 3m EMA direction; Wyckoff warning-only",
-                    "require_setup_tf_ema_alignment": True, "closed_candles_only": True, "legacy_filters": "disabled"},
+                    "setup_logic": "pure confirmed 5m EMA2/4 crossover entry; no 1m/3m/1h entry filters; 15m primary / 30m fallback opposite-cross exit; 1m and 1h monitor-only",
+                    "require_setup_tf_ema_alignment": False, "closed_candles_only": True, "legacy_filters": "disabled"},
             "ema_limits": [EMA_FAST_MIN, EMA_SLOW_MAX], "leverage": get_leverage(), "leverage_max": LEVERAGE_MAX, "trail": get_trail_settings()}
 
 def _as_int(v):
@@ -2718,7 +2712,7 @@ def _apply_settings_locked(body):
         return 400, {"error": "Wyckoff mode is fixed: 15m Spring/Upthrust only"}
     new_break = None
     if "ema100_break" in body:
-        return 400, {"error": "EMA100 break filter is retired; entry uses confirmed 1m EMA crossover"}
+        return 400, {"error": "EMA100 break filter is retired; entry uses confirmed 5m EMA crossover"}
     new_style = None
     if "trade_style" in body:
         return 400, {"error": "Trading style is fixed; the MTF cascade is set in Settings > Timeframes"}
@@ -2993,9 +2987,9 @@ def close_position(body):
 # ---------------------------------------------------------------- scanner
 _live_rel = {}          # symbol -> "UP"/"DOWN": last seen fast-vs-slow EMA side on the trigger timeframe (live)
 _break_pending = {}     # symbol -> armed EMA cross waiting for the 1m EMA100 break (memory only)
-_sync_pending = {}      # symbol -> 1m cross waiting for the 3m candle close (memory only)
-SYNC_ENTRY_3M = env_bool("SYNC_ENTRY_3M", "true")   # 1m cross enters only at the 3m candle close (set SYNC_ENTRY_3M=false for the old immediate entry)
-SYNC_SECONDS = SIGNAL_TFS["Min3"][0]
+_sync_pending = {}      # legacy cache; unused by the fixed 5m entry strategy
+SYNC_ENTRY_3M = False  # retired: fixed 5m closed-candle entry needs no 3m synchronization
+SYNC_SECONDS = SIGNAL_TFS["Min3"][0]  # legacy helper constant; unused by scanner
 _candle_cache = {}     # symbol -> {"closed": [...], "last_start": int|None, "evaluated": int|None, "next_due": ts}
 _bad_symbols = {}      # symbol -> skip-until timestamp
 
@@ -3054,13 +3048,13 @@ def rank_system_universe(tickers, info, source, n):
 def scan_once():
     global _cache_tf
     watch, _configured_tf = get_config()
-    tf = "Min1"  # Final MTF strategy: the actual EMA2/EMA6 entry trigger is always 1m.
+    tf = "Min5"  # Fixed strategy entry trigger: confirmed 5m EMA2/EMA4 crossover. 1m is chart-only.
     mode = get_mode()
     strat = get_strategy()
     CURRENT_STRAT.update(strat)
     fast, slow = strat["fast"], strat["slow"]
     min_candles = max(12, slow + 2, (BREAK_EMA + 2) if get_ema100_break() else 0)   # enough closed candles for the slow EMA (and EMA100 when the break trigger is on)
-    break_on = False  # Final strategy uses the confirmed 1m EMA2/EMA6 cross directly; no EMA100-break delay.
+    break_on = False  # Fixed strategy uses the confirmed 5m EMA2/EMA4 cross directly; no EMA100-break delay.
     if break_on:
         tf = BREAK_TF                         # the cross and the EMA100 break are both read on the 1m chart
     sec, tf_label = SIGNAL_TFS[tf]
@@ -3235,7 +3229,7 @@ def scan_once():
             # Keep Wyckoff RANGE and swing-extreme monitoring active on every newly closed 1m scan candle.
             # This is advisory only; it never blocks the EMA cascade or changes position exits.
             try:
-                log_wyckoff_monitor(sym, as_of=int(closed[-1]["time"]) + SIGNAL_TFS["Min1"][0])
+                log_wyckoff_monitor(sym, as_of=int(closed[-1]["time"]) + SIGNAL_TFS["Min5"][0])
             except RateLimited:
                 raise
             except Exception as wy_exc:
@@ -3291,28 +3285,14 @@ def scan_once():
                     signal = "LONG"
                 elif prev5 >= prev10 and curr5 < curr10:
                     signal = "SHORT"
-                t_close = int(closed[-1]["time"]) + SIGNAL_TFS["Min1"][0]
+                t_close = int(closed[-1]["time"]) + SIGNAL_TFS["Min5"][0]
                 with db() as c_:
                     has_pos = c_.execute("SELECT 1 FROM positions WHERE symbol=?", (sym,)).fetchone()
-                if not SYNC_ENTRY_3M or has_pos:
-                    _sync_pending.pop(sym, None)
-                    if signal:
-                        # Closed candle close is the simulated execution reference, not the live price.
-                        handle_signal(sym, signal, closed, curr5, curr10)
-                else:
-                    if signal and get_lock(sym) not in (None, signal):
-                        clear_lock(sym)           # a confirmed opposite cross while flat still unlocks the previous side right away
-                    rel = "UP" if curr5 > curr10 else "DOWN" if curr5 < curr10 else None
-                    pend, fire = sync_entry_step(_sync_pending.get(sym), t_close, signal, rel, SYNC_SECONDS)
-                    if pend: _sync_pending[sym] = pend
-                    else: _sync_pending.pop(sym, None)
-                    if signal and pend:
-                        _EVAL_CTX.clear()
-                        record_decision(sym, signal, False, "WAIT_3M_CLOSE",
-                                        f"1m EMA {fast}/{slow} cross confirmed; waiting for the 3m candle close to sync the entry")
-                    if fire:
-                        handle_signal(sym, fire, closed, curr5, curr10,
-                                      extra_note="1m EMA cross synced to the 3m candle close")
+                _sync_pending.pop(sym, None)
+                if signal:
+                    # A signal is actionable only after the 5m candle has fully closed.
+                    handle_signal(sym, signal, closed, curr5, curr10,
+                                  extra_note="Pure confirmed 5m EMA crossover entry; no 1m/3m/1h entry filters")
             entry["evaluated"] = entry["last_start"]
         except RateLimited:
             stats["rate_limited"] = True       # retried on a later scan, same candle
@@ -3729,11 +3709,11 @@ def status():
                 "realized_pnl": live_realized_value, "cumulative_pnl": (live_bal.get("cumulative_pnl") if live_ok else None), "unrealized_pnl": unrealized,
                 "used_margin": reserved, "account_data_status": ("LIVE DATA UNAVAILABLE" if live_exchanges.REQUESTED and not live_ok else "LIVE SYNCED" if live_exchanges.REQUESTED else "PAPER"), "leverage": get_leverage(), "leverage_max": LEVERAGE_MAX, "maint_margin_rate": MAINT_MARGIN_RATE, "stop_loss_pct": STOP_LOSS_PCT,
                 "fee_rate": TAKER_FEE_RATE, "trail": trail_ts,
-                "filters": {"legacy_filters": "DISABLED", "mtf_cascade": f"{tf_lbl(macro_tf())}/{tf_lbl(setup_tf())}/3m/1m"}, "max_open_positions": MAX_OPEN_POSITIONS,
+                "filters": {"legacy_filters": "DISABLED", "mtf_cascade": "PURE 5m EMA cross entry / 15m primary + 30m fallback exit; 1m, 3m and 1h entry filters OFF"}, "max_open_positions": MAX_OPEN_POSITIONS,
                 "top_gainers": rows, "positions": positions, "limit_orders": limit_orders_list(), "market_error": market_error, "stats": trade_stats(),
                 "market_status": {"ok": market_error is None, "error": market_error, "fails": _ticker_state["fails"],
                                   "last_ok_age": (round(time.time() - _ticker_state["ok_at"], 1) if _ticker_state["ok_at"] else None)},
-                "mtf_strategy": {"ema_fast": strat["fast"], "ema_slow": strat["slow"], "entry_tf": "1m", "direction_tf": "3m", "entry_sync_tf": "3m", "entry_sync_enabled": SYNC_ENTRY_3M, "wyckoff_monitor_tfs": ["5m", "15m", "1h"], "wyckoff_warning_only": True, "wyckoff_entry_required": False, "exit_tf": tf_lbl(exit_tf()), "macro_tf": tf_lbl(macro_tf()), "setup_tf": tf_lbl(setup_tf()), "entry_requires_closed_cross": True, "opposite_1m_3m": "HOLD", "exit_requires_confirmed_opposite_cross": True, "require_setup_tf_ema_alignment": True, "setup_logic": "configured macro/setup EMA alignment + 3m EMA direction; Wyckoff warning-only", "volume_multiplier": WYCKOFF_VOLUME_MULT, "allow_breakout": ALLOW_BREAKOUT_SETUP},
+                "mtf_strategy": {"ema_fast": strat["fast"], "ema_slow": strat["slow"], "entry_tf": "5m", "chart_tf": "1m", "direction_tf": None, "entry_sync_tf": None, "entry_sync_enabled": False, "wyckoff_monitor_tfs": ["5m", "15m", "1h"], "wyckoff_warning_only": True, "wyckoff_entry_required": False, "exit_tf": "15m", "fallback_exit_tf": "30m", "macro_tf": "1h monitor-only", "setup_tf": "5m", "entry_requires_closed_cross": True, "opposite_1m": "DISPLAY_ONLY", "exit_requires_confirmed_opposite_cross": True, "require_setup_tf_ema_alignment": False, "setup_logic": "pure confirmed 5m EMA2/4 crossover entry; no 1m/3m/1h entry filters; 15m primary / 30m fallback opposite-cross exit; 1m and 1h monitor-only", "volume_multiplier": WYCKOFF_VOLUME_MULT, "allow_breakout": ALLOW_BREAKOUT_SETUP},
                 "market_filter": market_filter_payload(), "majors": majors, "scanner": SCAN_STATE, "top_n": TOP_N, "watchlist": watch_rows,
                 "settings": {"watchlist": wl, "timeframe": tf, "tf_label": SIGNAL_TFS[tf][1], "max": WATCH_MAX,
                              "scan_mode": scan_mode_, "timeframes": [[k, v[1]] for k, v in SIGNAL_TFS.items()],
@@ -3996,45 +3976,42 @@ _wy_cache = {}
 
 @app.get("/api/wyckoff-phase")
 def api_wyckoff_phase(symbol: str):
-    """Chart phase panel follows the active cascade roles, not the retired all-TF Wyckoff trend veto."""
+    """Warning-only market-structure panel; the actual strategy is pure 5m cross entry / 15m primary + 30m fallback exit; 1h is monitor-only."""
     if not SYMBOL_RE.match(symbol):
         return JSONResponse({"error": "bad symbol"}, status_code=400)
     fast, slow = get_strategy()["fast"], get_strategy()["slow"]
-    mtf, stf = macro_tf(), setup_tf()
-    ck = (symbol, "TWE_MTF_2_6_PHASE", mtf, stf, fast, slow)   # cache follows the active preset, so a style change shows at once
+    ck = (symbol, "TBES_1H_5M_15M_PHASE", fast, slow)
     hit = _wy_cache.get(ck)
     if hit and time.time() - hit[0] < 20:
         return hit[1]
-    roles = [("macro", mtf, "macro EMA bias"), ("setup", stf, "setup EMA direction (Wyckoff warning-only)"),
-             ("m3", "Min3", "entry direction filter")]
+    roles = [("macro", "Min60", "1h context monitor (no entry filter)"),
+             ("entry", "Min5", "5m entry trigger"),
+             ("exit", "Min15", "15m primary exit monitor")]
     hierarchy, states = [], {}
     try:
         for key, tf, role in roles:
-            candles = fetch_closed_candles(symbol, tf, 120)
+            candles = fetch_live_1h_candles(symbol, 120) if tf == "Min60" else fetch_closed_candles(symbol, tf, 120)
             trend, phase, info = wyckoff_trend(candles)
             closes = [c["close"] for c in candles]
             ef, es = ema(closes, fast), ema(closes, slow)
             ema_side = "WAIT" if not ef or not es else "UP" if ef[-1] > es[-1] else "DOWN" if ef[-1] < es[-1] else "FLAT"
-            states[key] = {"candles": candles, "ema": ema_side, "trend": trend, "phase": phase, "info": info}
-            hierarchy.append({"tf": SIGNAL_TFS[tf][1], "role": role, "trend": trend, "phase": phase, "ema": ema_side})
-        # Wyckoff event/armed state is returned as chart context only; it never affects EMA entry readiness.
-        long_ok_s, long_note, _lv = mtf_15m_setup_confirm(states["setup"]["candles"], "LONG")
-        short_ok_s, short_note, _sv = mtf_15m_setup_confirm(states["setup"]["candles"], "SHORT")
-        long_wy = long_ok_s or bool(_get_armed_setup(symbol, "LONG"))
-        short_wy = short_ok_s or bool(_get_armed_setup(symbol, "SHORT"))
-        long_ready = states["macro"]["ema"] == "UP" and states["setup"]["ema"] == "UP" and states["m3"]["ema"] == "UP"
-        short_ready = states["macro"]["ema"] == "DOWN" and states["setup"]["ema"] == "DOWN" and states["m3"]["ema"] == "DOWN"
-        main = states["macro"]
-        info = main["info"]
-        event = long_note if long_ok_s else short_note if short_ok_s else ("ARMED setup active" if (long_wy or short_wy) else "")
+            cross = None
+            if len(ef) >= 2 and len(es) >= 2:
+                cross = "UP" if ef[-2] <= es[-2] and ef[-1] > es[-1] else "DOWN" if ef[-2] >= es[-2] and ef[-1] < es[-1] else None
+            states[key] = {"candles": candles, "ema": ema_side, "cross": cross, "trend": trend, "phase": phase, "info": info}
+            hierarchy.append({"tf": SIGNAL_TFS[tf][1], "role": role, "trend": trend, "phase": phase, "ema": ema_side, "cross": cross})
+        long_ready = states["entry"]["cross"] == "UP"
+        short_ready = states["entry"]["cross"] == "DOWN"
+        main, info = states["macro"], states["macro"]["info"]
+        event = "Wyckoff is warning-only; it does not block the EMA2/EMA4 entry."
     except Exception as e:
         return JSONResponse({"error": f"MTF phase data unavailable: {e}"}, status_code=502)
-    out = {"symbol": symbol, "tf": SIGNAL_TFS[mtf][1], "trend": main["trend"], "phase": main["phase"],
+    out = {"symbol": symbol, "tf": "1h", "trend": main["trend"], "phase": main["phase"],
            "event": event, "hierarchy": hierarchy,
            "allowed_side": "LONG" if long_ready else "SHORT" if short_ready else "WAIT",
            "long_blocked": not long_ready, "short_blocked": not short_ready,
            "swing_high": info.get("swing_high"), "swing_low": info.get("swing_low"),
-           "note": "EMA alignment readiness only; Wyckoff event/phase is advisory and never blocks entry. Actual entry still requires the confirmed 1m EMA crossover and 3m synchronization when enabled."}
+           "note": "Pure confirmed 5m EMA2/4 crossover entry. No 1m, 3m or 1h entry filters. First confirmed opposite 15m cross (primary) or 30m cross (fallback) exits. 1m and 1h are monitor-only."}
     _wy_cache[ck] = (time.time(), out)
     return out
 
@@ -4077,25 +4054,38 @@ def _ai_range(closed, price):
                 out["base_high"], out["base_low"] = res, sup
     return out
 
+
+def count_ema_crosses(closed, fast_period, slow_period, lookback=30):
+    """Count confirmed EMA crossovers in the last `lookback` completed candles; advisory only."""
+    closes = [c["close"] for c in closed]
+    fast, slow = ema(closes, fast_period), ema(closes, slow_period)
+    if not fast or not slow:
+        return 0
+    fast = fast[-len(slow):]  # align EMA series at the slow EMA's first valid candle
+    pairs = list(zip(fast, slow))[-(lookback + 1):]
+    return sum(1 for i in range(1, len(pairs))
+               if (pairs[i-1][0] <= pairs[i-1][1] and pairs[i][0] > pairs[i][1])
+               or (pairs[i-1][0] >= pairs[i-1][1] and pairs[i][0] < pairs[i][1]))
+
 @app.get("/api/ai-insight")
 def api_ai_insight(symbol: str):
-    """Chart insight mirrors the live entry/exit cascade; no obsolete Wyckoff 1h/15m/5m hierarchy."""
+    """1m master monitor: pure 5m confirmed entry cross, 15m primary / 30m fallback exit, and 1h context display."""
     if not SYMBOL_RE.match(symbol):
         return JSONResponse({"error": "bad symbol"}, status_code=400)
-    ck = (symbol, "TWE_MTF_2_6")
+    ck = (symbol, "TBES_1H_5M_15M_1M_MONITOR")
     hit = _ai_cache.get(ck)
     if hit and time.time() - hit[0] < 20:
         return hit[1]
     fast, slow = get_strategy()["fast"], get_strategy()["slow"]
-    mtf, stf = macro_tf(), setup_tf()
-    ml, sl_ = SIGNAL_TFS[mtf][1], SIGNAL_TFS[stf][1]
-    el = SIGNAL_TFS[exit_tf()][1]
-    roles = [("macro", mtf, ml, "macro EMA bias"), ("setup", stf, sl_, "setup EMA alignment (Wyckoff warning-only)"),
-             ("m3", "Min3", "3m", "entry direction"), ("m1", "Min1", "1m", "entry trigger")]
+    roles = [("macro", "Min60", "1h", "CONTEXT MONITOR"),
+             ("entry", "Min5", "5m", "ENTRY"),
+             ("exit", "Min15", "15m", "PRIMARY TAKE PROFIT"),
+             ("fallback_exit", "Min30", "30m", "FALLBACK TAKE PROFIT"),
+             ("chart", "Min1", "1m", "LIVE CHART")]
     reads, states = [], {}
     try:
         for key, tf, label, role in roles:
-            candles = fetch_closed_candles(symbol, tf, 160)
+            candles = fetch_live_1h_candles(symbol, 160) if tf == "Min60" else fetch_closed_candles(symbol, tf, 160)
             closes = [c["close"] for c in candles]
             ef, es = ema(closes, fast), ema(closes, slow)
             if len(closes) < max(8, slow + 2) or len(ef) < 2 or len(es) < 2:
@@ -4105,38 +4095,40 @@ def api_ai_insight(symbol: str):
                 prev_fast, prev_slow = ef[-2], es[-2]
                 cross = "UP" if prev_fast <= prev_slow and ef[-1] > es[-1] else "DOWN" if prev_fast >= prev_slow and ef[-1] < es[-1] else None
             states[key] = {"side": side, "cross": cross, "candles": candles}
-            reads.append({"tf": label, "role": role, "ema": side, "cross": cross, "closed_candles": len(candles)})
-        wy_ok_long, wy_long_note, _l = mtf_15m_setup_confirm(states["setup"]["candles"], "LONG")
-        wy_ok_short, wy_short_note, _s = mtf_15m_setup_confirm(states["setup"]["candles"], "SHORT")
-        armed_long, armed_short = bool(_get_armed_setup(symbol, "LONG")), bool(_get_armed_setup(symbol, "SHORT"))
-        setup_long, setup_short = wy_ok_long or armed_long, wy_ok_short or armed_short
-        reads[1]["wyckoff_long"] = setup_long
-        reads[1]["wyckoff_short"] = setup_short
-        reads[1]["wyckoff_note"] = (wy_long_note if wy_ok_long else wy_short_note if wy_ok_short
-                                    else "ARMED setup still valid" if (armed_long or armed_short) else "No recent Wyckoff event (advisory only; does not block entry)")
-        long_ok = (states["macro"]["side"] == "UP" and states["setup"]["side"] == "UP"
-                   and states["m3"]["side"] == "UP" and states["m1"]["cross"] == "UP")
-        short_ok = (states["macro"]["side"] == "DOWN" and states["setup"]["side"] == "DOWN"
-                    and states["m3"]["side"] == "DOWN" and states["m1"]["cross"] == "DOWN")
-        price = _ticker_price(symbol) or (states["m1"]["candles"][-1]["close"] if states["m1"]["candles"] else 0)
+            reads.append({"tf": label, "role": role, "ema": side, "cross": cross,
+                          "trend": "Markup" if side == "UP" else "Markdown" if side == "DOWN" else "Neutral",
+                          "closed_candles": len(candles)})
+        long_ok = states["entry"]["cross"] == "UP"
+        short_ok = states["entry"]["cross"] == "DOWN"
+        price = _ticker_price(symbol) or (states["chart"]["candles"][-1]["close"] if states["chart"]["candles"] else 0)
+        sideways_count = count_ema_crosses(states["entry"]["candles"], fast, slow, 30)
+        wall_room = sr_room(states["exit"]["candles"], price, "both") if price > 0 else {"resistance": None, "support": None}
     except Exception as e:
         return JSONResponse({"error": f"MTF data unavailable: {e}"}, status_code=502)
     allowed = "LONG" if long_ok else "SHORT" if short_ok else "WAIT"
-    sgn = lambda k: 1 if states[k]["side"] == "UP" else -1 if states[k]["side"] == "DOWN" else 0
-    score = sgn("macro") * 3 + sgn("setup") * 2 + sgn("m3")
-    score += 1 if states["m1"]["cross"] == "UP" else -1 if states["m1"]["cross"] == "DOWN" else 0
+    score = (4 if states["entry"]["side"] == "UP" else -4 if states["entry"]["side"] == "DOWN" else 0)
+    score += (1 if states["exit"]["side"] == "UP" else -1 if states["exit"]["side"] == "DOWN" else 0)
     bias = "BULLISH" if score >= 4 else "BEARISH" if score <= -4 else "NEUTRAL"
-    notes = [f"{ml} EMA{fast}/{slow}: {states['macro']['side']} macro bias.",
-             f"Setup ({sl_}) EMA direction {states['setup']['side']}; Wyckoff: {reads[1]['wyckoff_note']} (warning only).",
-             f"3m EMA{fast}/{slow}: {states['m3']['side']} direction filter.",
-             f"1m EMA{fast}/{slow}: {states['m1']['cross'] or 'no new confirmed crossover'} entry trigger.",
-             f"Position rule: 1m/3m opposite cross = HOLD; confirmed {el} opposite EMA cross = CLOSE; {ml} opposite = warning only.",
-             f"Bot decision: {'BUY allowed' if long_ok else 'SELL allowed' if short_ok else 'WAIT / block new entry'}." ]
+    wall = wall_room.get("resistance") if states["macro"]["side"] == "UP" else wall_room.get("support")
+    wall_text = (f"Wall Cross warning: nearest {wall['name']} at {wall['price']:.8g}, {wall['pct']:.2f}% ahead; warning only, no entry block."
+                 if wall else "Wall Cross: no active 15m obstacle identified in the direction of the current 1h bias.")
+    sideways_text = (f"Sideways Cross: {sideways_count} EMA crossovers in the last 30 completed 5m candles — CHOPPY warning (3+); not an entry filter."
+                     if sideways_count >= 3 else f"Sideways Cross: {sideways_count} EMA crossovers in the last 30 completed 5m candles — no choppy warning.")
+    notes = [f"1h LIVE EMA{fast}/{slow}: {states['macro']['side']} context monitor only; does not filter entries.",
+             f"5m EMA{fast}/{slow}: {states['entry']['cross'] or 'no new confirmed crossover'} entry trigger; entries require a fully closed 5m candle.",
+             f"15m EMA{fast}/{slow}: {states['exit']['cross'] or 'no new confirmed opposite cross'}; primary TP exit.",
+             f"30m EMA{fast}/{slow}: {states['fallback_exit']['cross'] or 'no new confirmed opposite cross'}; fallback TP exit if 15m has not exited first.",
+             f"1m chart: display and monitoring only; 1m crosses never open or close trades.",
+             wall_text, sideways_text,
+             f"Bot decision: {'BUY signal confirmed' if long_ok else 'SELL signal confirmed' if short_ok else 'WAIT / no fresh confirmed 5m EMA crossover'}. "]
     out = {"symbol": symbol, "price": price, "bias": bias, "tone": "up" if score > 0 else "dn" if score < 0 else "mx",
-           "score": score, "confidence": min(100, round(abs(score) / 7 * 100)),
-           "direction_mode": f"{ml} EMA → {sl_} setup + EMA → 3m EMA alignment → 1m EMA cross",
+           "score": score, "confidence": min(100, round(abs(score) / 6 * 100)),
+           "direction_mode": "pure confirmed 5m EMA2/4 crossover entry; no 1m/3m/1h entry filters → 15m primary / 30m fallback confirmed opposite-cross exit; reverse re-entry requires a fresh opposite 5m cross while flat; 1m and 1h monitor-only",
            "allowed_side": allowed, "tfs": reads, "long_blocked": not long_ok, "short_blocked": not short_ok,
-           "notes": notes, "wyckoff_warning_only": True, "wyckoff_entry_required": False, "disclaimer": "Rule-based na basa mula sa confirmed closed candles. Hindi ito LLM at hindi financial advice."}
+           "notes": notes, "warnings": {"wall_cross": wall_room, "sideways_cross_count_5m_30": sideways_count,
+                        "sideways_choppy": sideways_count >= 3, "warning_only": True},
+           "wyckoff_warning_only": True, "wyckoff_entry_required": False,
+           "disclaimer": "Entry is based only on the confirmed 5m EMA2/4 crossover. 1m, 3m and 1h do not filter entries; 1m and 1h are display/monitoring only."}
     _ai_cache[ck] = (time.time(), out)
     return out
 

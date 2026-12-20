@@ -34,9 +34,9 @@ services:
       # Only these coins are scanned in FAVORITE MODE (max 50). These are just the first-start defaults.
       - key: WATCHLIST
         value: "BTC_USDT,ETH_USDT,SOL_USDT"
-      # Signal timeframe: Min1, Min3, Min5, Min15, Min30, Min60, Hour4, Day1, Week1 or Month1
+      # Chart display timeframe default (scanner entry timeframe is fixed at 5m)
       - key: SIGNAL_TIMEFRAME
-        value: Min3
+        value: Min1
       # Favorites limit, and first-start scanner mode ("favorites" or "system" = scan every MEXC futures coin).
       # The mode can be switched any time in the dashboard > Settings.
       - key: WATCH_MAX
@@ -51,12 +51,12 @@ services:
       - key: EMA_FAST
         value: "2"
       - key: EMA_SLOW
-        value: "6"
+        value: "4"
       - key: EXIT_MODE
-        value: tp
+        value: reverse
       - key: TP_RR
         value: "1.5"
-      # --- Active entry confirmation: multi-timeframe Wyckoff by trading style (scalp | intraday | swing). EMA100 removed. Legacy optional filters are disabled. ---
+      # --- Fixed active cascade: pure confirmed 5m EMA2/4 entry, 15m primary / 30m fallback opposite-cross exit; no 1m/3m/1h entry filters. 1m is display-only. ---
       - key: TRADE_STYLE
         value: intraday
       - key: WYCKOFF_MODE

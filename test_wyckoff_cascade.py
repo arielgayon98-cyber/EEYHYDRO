@@ -19,13 +19,13 @@ app.get_strategy=lambda:{"fast":2,"slow":6,"exit_mode":"reverse","tp_rr":1.0,"tp
 app.wyckoff_trend=lambda cs:("RANGE", "Accumulation/Distribution", {})
 ok, note=app.mtf_trend_check("TEST_USDT", "LONG")
 assert ok, note
-assert "5m Wyckoff RANGE" in note and "15m Wyckoff RANGE" in note and "1h Wyckoff RANGE" in note, note
+assert "no 1m/3m/1h entry filter" in note, note
 # Wyckoff direction disagreement is advisory; EMA direction remains authoritative.
 app.wyckoff_trend=lambda cs:("DOWN", "Markdown", {})
 ok, note=app.mtf_trend_check("TEST_USDT", "LONG")
 assert ok, note
-# 1h EMA direction still gates the entry, independent of Wyckoff.
+# 1h disagreement does not gate the pure 5m entry.
 DATA["Min60"]=candles(False, start=150)
 ok, note=app.mtf_trend_check("TEST_USDT", "LONG")
-assert not ok and "1h EMA" in note, note
-print("PASS: Wyckoff RANGE/phase on 5m, 15m, 1h is warning-only; 1h EMA remains the trend gate")
+assert ok and "PURE 5m" in note, note
+print("PASS: Wyckoff RANGE/phase on 5m, 15m, 1h is warning-only; 1h is monitor-only; pure 5m cross is the entry")

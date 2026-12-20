@@ -1,0 +1,18 @@
+EEYHYDRO UPGRADE AUDIT — EMA 2/4 DEFAULT + PURE 5M ENTRY
+
+Strategy defaults
+- EMA fast/slow defaults are 2/4; one shared pair is used for 5m entry and 15m/30m exit calculations.
+- 5m confirmed, fully closed EMA2/EMA4 crossover is the only directional entry trigger.
+- 1m and 3m are not entry filters and do not synchronize/delay entry.
+- 1h is context/monitor-only and never blocks entry.
+- 15m confirmed opposite EMA2/EMA4 cross is the primary exit.
+- 30m confirmed opposite EMA2/EMA4 cross is the fallback exit if the 15m exit has not already closed the position.
+- Reverse re-entry requires the bot to be flat and a fresh opposite 5m cross.
+- EMA100 break entry delay is disabled.
+- Exchange live position protection code uses Bybit position-level trading-stop, then polls the exchange position to verify the SL. If protection cannot be confirmed, it attempts emergency flattening and does not record an unprotected position as a successful live trade.
+
+Important warnings
+- Existing project supports multiple exchange adapters. LIVE_EXCHANGE defaults to MEXC in live_exchanges.py; set LIVE_EXCHANGE=hyrotrader for HyroTrader/Bybit demo. This archive does not prove that a user's remote Render environment or credentials are configured correctly.
+- Wall Cross and Sideways Cross are implemented as advisory warnings: nearest 15M S/R obstacle in the 1H context direction, and 3+ EMA2/EMA4 crosses in the last 30 completed 5M candles. Neither blocks entries. News Cross and Sweep Cross are not implemented as detectors. Disappearing Cross protection is implemented by requiring the 5M cross to be confirmed on a fully closed candle. Wyckoff is warning-only.
+- Old legacy test files still assert the retired 1h/Wyckoff gating behavior; those tests conflict with the user's current pure-5m strategy and are not valid acceptance tests for this upgrade.
+- No live exchange order was placed during this audit.

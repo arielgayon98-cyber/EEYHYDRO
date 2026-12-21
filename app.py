@@ -99,7 +99,7 @@ if SETUP_TF not in ("Min5", "Min15"):
     SETUP_TF = "Min5"
 # Fixed primary/fallback exit monitors. First confirmed opposite cross on 15m or 30m closes the position.
 EXIT_TF = "Min15"  # primary TP cross
-EXIT_5M_CROSS = os.getenv("EXIT_5M_CROSS", "true").strip().lower() in ("1", "true", "yes", "on")   # a closed opposite 5m cross is also an exit (TP)
+EXIT_5M_CROSS = False  # LOCKED OFF: 5m is entry-only; exits are 15m primary / 30m fallback.
 EXIT_FALLBACK_TF = "Min30"  # fallback TP cross when 15m has not crossed
 MAIN_TREND_TF = os.getenv("MAIN_TREND_TF", "Min60")
 if MAIN_TREND_TF not in SIGNAL_TFS:
@@ -299,13 +299,28 @@ SL_WATCHDOG_BEYOND = os.getenv("SL_WATCHDOG_BEYOND", "close").strip().lower()
 if SL_WATCHDOG_BEYOND not in ("close", "rescue"):
     SL_WATCHDOG_BEYOND = "close"
 SL_WATCHDOG_RESCUE_PCT = max(0.1, float(os.getenv("SL_WATCHDOG_RESCUE_PCT", "1.0")))
+# Real exchange positions the bot does not track (opened by hand, or lost from the local DB) are ADOPTED so the normal exits
+# (5m/15m/30m cross, profit lock, local SL) manage them. Without this they are never closed by the bot.
+ADOPT_EXCHANGE_POSITIONS = os.getenv("ADOPT_EXCHANGE_POSITIONS", "true").strip().lower() in ("1", "true", "yes", "on")
 WATCHDOG_STATE = {"enabled": SL_WATCHDOG, "last_check": None, "last_ok": None, "last_error": None,
                   "unprotected": [], "events": []}
 _wd_first_seen, _wd_fails = {}, {}
 
-# ---- 4H EMA TREND FILTER: the 5m cross may only trade WITH the closed 4h EMA fast/slow relationship.
+# ---- 4H EMA major-trend filter: active by default; 1H remains context-only.
 # 4h bullish (fast > slow) -> SELL blocked. 4h bearish (fast < slow) -> BUY blocked. No 4h data -> entry blocked.
 EMA_4H_FILTER = os.getenv("EMA_4H_FILTER", "true").strip().lower() in ("1", "true", "yes", "on")
+# 4h REVERSAL EXCEPTION: when the 4h meter hit an extreme (green <= TREND_REVERSAL_PCT, or >= 100-TREND_REVERSAL_PCT) within the last
+# TREND_REVERSAL_LOOKBACK 4h candles and is now turning back (live meter value moved away from the extreme vs the last closed
+# candle), the counter-trend entry is allowed: BUY while the closed 4h is still bearish, SELL while it is still bullish.
+TREND_REVERSAL = os.getenv("TREND_REVERSAL", "true").strip().lower() in ("1", "true", "yes", "on")
+TREND_REVERSAL_PCT = min(30.0, max(1.0, float(os.getenv("TREND_REVERSAL_PCT", "10"))))
+TREND_REVERSAL_LOOKBACK = max(1, int(os.getenv("TREND_REVERSAL_LOOKBACK", "6")))
+# 1m SMC REVERSAL EXCEPTION (second way to allow a counter-4h entry): on closed 1m candles, in this order -
+#   prior move against the entry -> liquidity sweep (new swing low/high) -> CHoCH (close beyond the last lower-high/higher-low pivot)
+#   and a 1m EMA fast/slow cross in the entry direction (same periods as the strategy) that is still fresh.
+ONE_MIN_REVERSAL = os.getenv("ONE_MIN_REVERSAL", "true").strip().lower() in ("1", "true", "yes", "on")
+ONE_MIN_REV_LOOKBACK = max(30, int(os.getenv("ONE_MIN_REV_LOOKBACK", "90")))   # 1m candles scanned for the pattern
+ONE_MIN_REV_FRESH = max(1, int(os.getenv("ONE_MIN_REV_FRESH", "10")))          # the EMA cross must be at most this many 1m candles old
 EMA_4H_FAST = int(os.getenv("EMA_4H_FAST", "0"))     # 0 = same fast period as the strategy EMA (default 2)
 EMA_4H_SLOW = int(os.getenv("EMA_4H_SLOW", "0"))     # 0 = same slow period as the strategy EMA (default 4)
 SCAN_STATE = {"last_ok": None, "last_error": None, "last_duration": None, "top_count": 0, "running": False,
@@ -1155,6 +1170,100 @@ def ema_4h_trend_from_candles(candles, fast, slow):
     f, sl_ = ef[-1], es[-1]
     return "BULLISH" if f > sl_ else "BEARISH" if f < sl_ else "NEUTRAL"
 
+def detect_1m_reversal(candles, side, fast, slow, lookback=None, fresh=None):
+    """SMC-style reversal on CLOSED 1m candles. LONG = sweep of a swing low, (price closes back inside the swept level within 3 candles), then a CHoCH (close above the last lower-high pivot)
+    and an EMA fast-over-slow cross, both after the sweep. SHORT is the mirror image. Returns (ok, detail).
+    The cross must still be fresh and still in force. (With EMA 2/4 the cross usually fires before the CHoCH close, so the
+    order between those two is not enforced; both must have happened after the swing point.)"""
+    lookback = lookback or ONE_MIN_REV_LOOKBACK
+    fresh = fresh or ONE_MIN_REV_FRESH
+    cs = candles[-(lookback + slow + 5):]
+    n = len(cs)
+    if n < slow + 25:
+        return False, "not enough 1m candles"
+    long_ = side == "LONG"
+    closes = [c["close"] for c in cs]
+    ef, es = ema(closes, fast), ema(closes, slow)
+    if not ef or not es:
+        return False, "not enough 1m candles"
+    ef = [None] * (n - len(ef)) + ef
+    es = [None] * (n - len(es)) + es
+    sign = 1 if long_ else -1
+    # extreme (swing low for LONG, swing high for SHORT) inside the window, with room left for CHoCH + cross after it
+    lo = slow
+    idx = range(lo, n - 3)
+    ext_i = min(idx, key=lambda i: cs[i]["low"]) if long_ else max(idx, key=lambda i: cs[i]["high"])
+    if ext_i - lo < 6:
+        return False, "no room before the swing point"
+    # liquidity sweep: the swing point takes out the extreme of the 15 candles before it
+    prior = cs[max(lo, ext_i - 15):ext_i]
+    if long_ and not cs[ext_i]["low"] < min(c["low"] for c in prior):
+        return False, "no liquidity sweep of a swing low"
+    if (not long_) and not cs[ext_i]["high"] > max(c["high"] for c in prior):
+        return False, "no liquidity sweep of a swing high"
+    # reclaim: within 3 candles of the sweep, price closes back inside the swept level (a real sweep, not a plain breakdown)
+    swept = min(c["low"] for c in prior) if long_ else max(c["high"] for c in prior)
+    after = cs[ext_i:ext_i + 4]
+    if not any((c["close"] > swept) if long_ else (c["close"] < swept) for c in after):
+        return False, "price did not reclaim the swept level (breakdown, not a sweep)"
+    # prior move against the entry: fast EMA on the wrong side of slow at the swing point
+    if ef[ext_i] is None or es[ext_i] is None or sign * (ef[ext_i] - es[ext_i]) >= 0:
+        return False, "no prior move against the entry at the swing point"
+    # last pivot (2 left / 2 right) before the swing point = the lower-high (LONG) / higher-low (SHORT) to break
+    piv = None
+    for j in range(ext_i - 3, lo + 1, -1):
+        k = "high" if long_ else "low"
+        v = cs[j][k]
+        nb = [cs[j + d][k] for d in (-2, -1, 1, 2)]
+        if (v > max(nb)) if long_ else (v < min(nb)):
+            piv = v
+            break
+    if piv is None:
+        return False, "no pivot to break (CHoCH)"
+    choch = next((i for i in range(ext_i + 1, n) if (cs[i]["close"] > piv if long_ else cs[i]["close"] < piv)), None)
+    if choch is None:
+        return False, "no CHoCH (no close beyond the last pivot yet)"
+    cross = None
+    for i in range(n - 1, max(ext_i + 1, 1), -1):
+        if ef[i] is None or es[i] is None or ef[i - 1] is None or es[i - 1] is None:
+            continue
+        if sign * (ef[i - 1] - es[i - 1]) <= 0 and sign * (ef[i] - es[i]) > 0:
+            cross = i
+            break
+    if cross is None:
+        return False, f"no 1m EMA{fast}/{slow} cross after the sweep"
+    if n - 1 - cross > fresh:
+        return False, f"1m EMA cross is {n - 1 - cross} candles old (> {fresh})"
+    if sign * (ef[-1] - es[-1]) <= 0 or sign * (closes[-1] - es[-1]) <= 0:
+        return False, "1m EMA cross is no longer in force"
+    return True, f"1m {'bullish' if long_ else 'bearish'} reversal: sweep -> CHoCH -> EMA{fast}/{slow} cross ({n - 1 - cross} candles ago)"
+
+def _one_min_reversal(sym, signal):
+    if not ONE_MIN_REVERSAL:
+        return False, ""
+    st = get_strategy()
+    try:
+        cs = fetch_confirmed_htf(sym, "Min1")
+    except RateLimited:
+        raise
+    except Exception:
+        return False, ""
+    try:
+        return detect_1m_reversal(cs, signal, st["fast"], st["slow"])
+    except (KeyError, TypeError, ValueError, IndexError):
+        return False, ""                      # malformed candle data never crashes the scan; the entry simply stays blocked
+
+def _reversal_state(sym):
+    """Reversal flags from the live 4h meter, or None (feature off / data unavailable -> stay blocked). Rate limits re-raise."""
+    if not TREND_REVERSAL:
+        return None
+    try:
+        return get_trend4h(sym).get("reversal")
+    except RateLimited:
+        raise
+    except Exception:
+        return None
+
 def ema_4h_check(sym, signal):
     """4h trend gate (EMA cross state on the last CLOSED 4h candle): no BUY while 4h is bearish, no SELL while 4h is bullish.
     Returns (allowed, note). Missing / insufficient 4h data blocks the entry (fail closed); a rate limit is re-raised so the
@@ -1172,9 +1281,17 @@ def ema_4h_check(sym, signal):
     trend = ema_4h_trend_from_candles(candles, fast, slow)
     if trend is None:
         return False, f"4h EMA{fast}/{slow} filter: not enough closed 4h candles ({len(candles)}); entry blocked"
-    if signal == "LONG" and trend == "BEARISH":
-        return False, f"4h EMA{fast}/{slow} is BEARISH: BUY not allowed against the 4h trend"
-    if signal == "SHORT" and trend == "BULLISH":
+    if (signal == "LONG" and trend == "BEARISH") or (signal == "SHORT" and trend == "BULLISH"):
+        rev = _reversal_state(sym)
+        if rev and rev.get("buy" if signal == "LONG" else "sell"):
+            ser = rev.get("series") or []
+            return True, (f"4h EMA{fast}/{slow} still {trend} but the 4h meter turned from its extreme "
+                          f"({ser[-(rev.get('lookback', 6) + 1):]}): reversal {'BUY' if signal == 'LONG' else 'SELL'} allowed")
+        ok1, why1 = _one_min_reversal(sym, signal)
+        if ok1:
+            return True, f"4h EMA{fast}/{slow} still {trend} but {why1}: reversal {'BUY' if signal == 'LONG' else 'SELL'} allowed"
+        if signal == "LONG":
+            return False, f"4h EMA{fast}/{slow} is BEARISH: BUY not allowed against the 4h trend"
         return False, f"4h EMA{fast}/{slow} is BULLISH: SELL not allowed against the 4h trend"
     return True, f"4h EMA{fast}/{slow} {trend}: {'BUY' if signal == 'LONG' else 'SELL'} allowed"
 
@@ -2348,35 +2465,40 @@ def check_risk(prices):
     return closed
 
 def ema_timeframe_exit_confirmed(symbol, position_side, timeframe, opened_at=None):
-    """Find a fully closed opposing EMA cross on `timeframe` since this position opened."""
-    opened_ts = None
-    if opened_at:
-        try:
-            opened_ts = datetime.fromisoformat(str(opened_at).replace("Z", "+00:00")).timestamp()
-        except (TypeError, ValueError):
-            try:
-                opened_ts = float(opened_at)
-            except (TypeError, ValueError):
-                opened_ts = None
+    """Detect a confirmed opposing EMA cross on fully closed candles after this position opened.
+
+    Exit checks deliberately bypass the short EMA cache: a newly closed 15m candle must be
+    visible on the next scan, rather than waiting for a long chart-data cache TTL.
+    """
+    opened_ts = _opened_ts(opened_at) if opened_at else None
     seconds = SIGNAL_TFS[timeframe][0]
-    count = min(2000, max(240, int((time.time() - opened_ts) / seconds) + 4)) if opened_ts else 240
+    age = max(0.0, time.time() - opened_ts) if opened_ts else 0.0
+    count = min(2000, max(240, int(age / seconds) + 4))
+    # fetch_closed_candles uses this exact key when as_of=None. Remove only this symbol/TF
+    # entry so the exit monitor always sees the newest exchange-confirmed candle.
+    _ema_cache.pop((symbol, timeframe, count, None), None)
     candles = fetch_closed_candles(symbol, timeframe, count)
     closes = [c["close"] for c in candles]
     fast_period, slow_period = get_strategy()["fast"], get_strategy()["slow"]
     fast_raw, slow_raw = ema(closes, fast_period), ema(closes, slow_period)
     if len(closes) < max(8, slow_period + 2) or not fast_raw or not slow_raw:
+        log.debug("EMA EXIT WAIT symbol=%s tf=%s candles=%s required=%s", symbol, timeframe, len(closes), max(8, slow_period + 2))
         return False
     fast = [None] * (fast_period - 1) + fast_raw
     slow = [None] * (slow_period - 1) + slow_raw
     for i in range(1, len(candles)):
         candle_ts = float(candles[i].get("time", 0) or 0)
-        if opened_ts is not None and candle_ts + seconds <= opened_ts:
+        candle_close_ts = candle_ts + seconds
+        if opened_ts is not None and candle_close_ts <= opened_ts:
             continue
         if fast[i-1] is None or slow[i-1] is None or fast[i] is None or slow[i] is None:
             continue
-        if position_side == "LONG" and fast[i-1] >= slow[i-1] and fast[i] < slow[i]:
-            return True
-        if position_side == "SHORT" and fast[i-1] <= slow[i-1] and fast[i] > slow[i]:
+        crossed_against = ((position_side == "LONG" and fast[i-1] >= slow[i-1] and fast[i] < slow[i]) or
+                           (position_side == "SHORT" and fast[i-1] <= slow[i-1] and fast[i] > slow[i]))
+        if crossed_against:
+            log.info("EMA EXIT CROSS CONFIRMED symbol=%s side=%s tf=%s candle_open=%s candle_close=%s opened_at=%s fast_prev=%.10f slow_prev=%.10f fast=%.10f slow=%.10f",
+                     symbol, position_side, timeframe, candle_ts, candle_close_ts, opened_at,
+                     fast[i-1], slow[i-1], fast[i], slow[i])
             return True
     return False
 
@@ -2415,18 +2537,24 @@ def manage_mtf_exits(prices):
         except Exception as exc:
             log.warning("1h warning unavailable for %s (exit checks continue): %s", symbol, exc)
         exit_reason = None
-        exit_tfs = (("Min5", "5m"),) if EXIT_5M_CROSS else ()
-        for timeframe, label in exit_tfs + (("Min15", "15m primary"), ("Min30", "30m fallback")):
+        # The active strategy is intentionally strict: 5m is ENTRY ONLY.
+        # 15m is the primary TP exit; 30m is checked as fallback on every scan.
+        for timeframe, label in (("Min15", "15m primary"), ("Min30", "30m fallback")):
             try:
                 if ema_timeframe_exit_confirmed(symbol, side, timeframe, opened_at):
                     exit_reason = f"{label} confirmed opposite EMA crossover (MTF TP exit)"
+                    log.warning("MTF TP TRIGGERED symbol=%s side=%s timeframe=%s opened_at=%s mark=%s", symbol, side, timeframe, opened_at, prices[symbol])
                     break
             except RateLimited:
                 raise
             except Exception as exc:
                 log.warning("%s EMA exit confirmation unavailable for %s; continuing to next exit timeframe: %s", label, symbol, exc)
         if exit_reason:
-            paper_close(symbol, prices[symbol], exit_reason)
+            closed = paper_close(symbol, prices[symbol], exit_reason)
+            if closed:
+                log.warning("MTF TP CLOSE CONFIRMED symbol=%s side=%s reason=%s", symbol, side, exit_reason)
+            else:
+                log.error("MTF TP CLOSE NOT CONFIRMED symbol=%s side=%s reason=%s; position remains tracked", symbol, side, exit_reason)
 
 
 def process_signal(symbol, signal, candle_time, e5, e10, volume, price, filters_ok=True, note=""):
@@ -3072,6 +3200,39 @@ def _wd_flatten(item, mark, why):
         _wd_first_seen.pop((sym, side), None); _wd_fails.pop((sym, side), None)
     return ok
 
+def adopt_exchange_position(it):
+    """Create the local record for a real exchange position the bot is not tracking, so every exit rule manages it.
+    Entry / size / leverage come from the exchange. The exchange stop is kept as the local stop; if there is none, the
+    SL watchdog attaches one right after. opened_at = now, so only crosses AFTER adoption count as exit signals."""
+    sym, side = it["symbol"], it["side"]
+    entry = float(it.get("entry") or it.get("mark") or 0)
+    qty = float(it.get("qty") or 0)
+    if entry <= 0 or qty <= 0:
+        return False
+    lev = int(round(float(it.get("leverage") or 1))) or 1
+    margin = float(it.get("margin") or (entry * qty / lev))
+    mark = float(it.get("mark") or entry)
+    peak = max(entry, mark) if side == "LONG" else min(entry, mark)
+    ts = now_iso()
+    try:
+        with db() as c:
+            if c.execute("SELECT 1 FROM positions WHERE symbol=?", (sym,)).fetchone():
+                return False
+            c.execute("""INSERT INTO positions(symbol,side,qty,entry,margin,leverage,opened_at,unrealized_pnl,peak,tp_price,sl_level,live,
+                         protection_status,protection_mode) VALUES(?,?,?,?,?,?,?,0,?,?,?,1,?,?)""",
+                      (sym, side, qty, entry, margin, lev, ts, peak, it.get("tp"), it.get("sl"),
+                       it.get("protection_status"), "ADOPTED"))
+            c.execute("UPDATE account SET balance=MAX(balance-?,0), updated_at=? WHERE id=1", (margin, ts))
+            c.execute("""INSERT INTO trades(symbol,side,action,price,qty,pnl,reason,created_at,margin,leverage,entry_price,opened_at)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      (sym, side, "OPEN", entry, qty, 0.0, "ADOPTED from exchange (not opened by the bot)", ts, margin, lev, entry, ts))
+    except Exception:
+        log.exception("Could not adopt exchange position %s %s", side, sym)
+        return False
+    _wd_event(f"ADOPTED {side} {sym} (untracked on the exchange; now managed by the bot's exits)")
+    log.warning("ADOPTED untracked exchange position %s %s qty=%s entry=%s sl=%s", side, sym, qty, entry, it.get("sl"))
+    return True
+
 def sl_watchdog_once():
     """One pass: read real positions from the exchange (never the cache) and protect every one that has no stop-loss."""
     if not (SL_WATCHDOG and live_exchanges.REQUESTED):
@@ -3084,12 +3245,18 @@ def sl_watchdog_once():
     WATCHDOG_STATE["last_error"] = None
     WATCHDOG_STATE["last_ok"] = WATCHDOG_STATE["last_check"]
     with db() as c:
-        local = {r["symbol"]: dict(r) for r in c.execute("SELECT * FROM positions WHERE live=1").fetchall()}
+        local = {r["symbol"]: dict(r) for r in c.execute("SELECT * FROM positions").fetchall()}
     now = time.time()
     unprotected, alive = [], set()
     for it in snap.get("items", []):
         key = (it["symbol"], it["side"])
         alive.add(key)
+        if ADOPT_EXCHANGE_POSITIONS and it["symbol"] not in local and not live_exchanges.is_opening(it["symbol"]):
+            first_o = _wd_first_seen.setdefault(("adopt",) + key, now)
+            if now - first_o >= SL_WATCHDOG_GRACE and adopt_exchange_position(it):
+                _wd_first_seen.pop(("adopt",) + key, None)
+                with db() as c:
+                    local[it["symbol"]] = dict(c.execute("SELECT * FROM positions WHERE symbol=?", (it["symbol"],)).fetchone())
         if it.get("sl") is not None:
             _wd_first_seen.pop(key, None); _wd_fails.pop(key, None)
             continue
@@ -3897,7 +4064,11 @@ def status():
                 "live": {"requested": live_exchanges.REQUESTED, "blocked": live_exchanges.blocked_reason(), "exchange": live_exchanges.EXCHANGE,
                          "margin": live_exchanges.MARGIN, "max_leverage": live_exchanges.MAX_LEVERAGE,
                          "max_positions": live_exchanges.MAX_POSITIONS},
-                "watchdog": WATCHDOG_STATE, "ema_4h_filter": {"enabled": EMA_4H_FILTER, **ema_4h_periods_info()},
+                "watchdog": WATCHDOG_STATE,
+                "ema_4h_filter": {"enabled": EMA_4H_FILTER, **ema_4h_periods_info()},
+                "mtf_exit_config": {"entry_tf": "Min5", "primary_exit_tf": "Min15", "fallback_exit_tf": "Min30",
+                                    "five_minute_exit_enabled": False, "four_hour_entry_filter_enabled": EMA_4H_FILTER,
+                                    "exit_rule": "confirmed closed opposite EMA cross after position opened"},
                 "server_time": now_iso()}
     except Exception as e:
         return JSONResponse({"error": str(e), "mode": "PAPER"}, status_code=503)
@@ -4042,9 +4213,22 @@ def api_bias(symbol: str):
 TREND_METER_SCALE_PCT = max(0.05, float(os.getenv("TREND_METER_SCALE_PCT", "0.6")))   # 4h EMA spread (%) that moves the meter ~76% to one side
 _trend4h_cache, _trend4h_lock = {}, threading.Lock()
 
+def ema_spread_series(closes, fast, slow):
+    """EMA fast/slow spread in % for every candle where both EMAs exist; the last item belongs to the last candle."""
+    ef, es = ema(closes, fast), ema(closes, slow)
+    if not ef or not es:
+        return []
+    ef = ef[-len(es):]
+    return [(f - sl_) / sl_ * 100.0 if sl_ else 0.0 for f, sl_ in zip(ef, es)]
+
+def meter_green_pct(spread_pct):
+    g = int(round(50 + 50 * math.tanh(spread_pct / TREND_METER_SCALE_PCT)))
+    return min(100, max(0, g))
+
 def compute_trend4h(symbol):
-    """4h trend meter. `closed` = what the entry filter uses (closed 4h candles only). `live` also includes the forming
-    4h candle so the meter moves during the candle. green_pct/red_pct = 50 +/- 50*tanh(live EMA spread / scale)."""
+    """4h trend meter. `closed` = the closed-candle EMA state the entry filter uses. `live` also includes the forming 4h candle
+    so the meter moves during the candle. green_pct/red_pct = 50 +/- 50*tanh(live EMA spread / scale).
+    `reversal`: the meter touched an extreme in the last TREND_REVERSAL_LOOKBACK candles and is now turning back."""
     info = ema_4h_periods_info()
     fast, slow = info["fast"], info["slow"]
     now = time.time()
@@ -4053,11 +4237,8 @@ def compute_trend4h(symbol):
     raw.sort(key=lambda x: x["time"])
     closed = [c for c in raw if c["time"] + sec + CANDLE_SETTLE_SECONDS <= now]
     def spread(cs):
-        closes = [c["close"] for c in cs]
-        ef, es = ema(closes, fast), ema(closes, slow)
-        if not ef or not es or not es[-1]:
-            return None
-        return (ef[-1] - es[-1]) / es[-1] * 100.0
+        sr = ema_spread_series([c["close"] for c in cs], fast, slow)
+        return sr[-1] if sr else None
     def label(sp, eps=1e-9):
         return None if sp is None else "BULLISH" if sp > eps else "BEARISH" if sp < -eps else "NEUTRAL"
     sp_closed, sp_live = spread(closed), spread(raw)
@@ -4065,36 +4246,51 @@ def compute_trend4h(symbol):
         sp_live = sp_closed
     if sp_live is None:
         raise MarketDataError("not enough 4h candles")
-    score = math.tanh(sp_live / TREND_METER_SCALE_PCT)
-    green = int(round(50 + 50 * score)); green = min(100, max(0, green))
+    green = meter_green_pct(sp_live)
     tr = label(sp_closed)
+    series = [meter_green_pct(v) for v in ema_spread_series([c["close"] for c in raw], fast, slow)[-(TREND_REVERSAL_LOOKBACK + 1):]]
+    lim = TREND_REVERSAL_PCT
+    rev_buy = rev_sell = False
+    if TREND_REVERSAL and len(series) >= 2:
+        rev_buy = tr == "BEARISH" and min(series) <= lim and series[-1] > series[-2]
+        rev_sell = tr == "BULLISH" and max(series) >= 100 - lim and series[-1] < series[-2]
     return {"symbol": symbol, "fast": fast, "slow": slow, "filter_enabled": EMA_4H_FILTER,
             "closed": {"trend": tr, "spread_pct": None if sp_closed is None else round(sp_closed, 4)},
-            "live": {"trend": label(sp_live), "spread_pct": round(sp_live, 4), "score": round(score, 4)},
+            "live": {"trend": label(sp_live), "spread_pct": round(sp_live, 4), "score": round(math.tanh(sp_live / TREND_METER_SCALE_PCT), 4)},
             "green_pct": green, "red_pct": 100 - green,
-            "buy_allowed": tr != "BEARISH" if tr else False, "sell_allowed": tr != "BULLISH" if tr else False,
+            "reversal": {"enabled": TREND_REVERSAL, "limit_pct": lim, "lookback": TREND_REVERSAL_LOOKBACK,
+                         "buy": rev_buy, "sell": rev_sell, "series": series},
+            "buy_allowed": (tr != "BEARISH" or rev_buy) if tr else False,
+            "sell_allowed": (tr != "BULLISH" or rev_sell) if tr else False,
             "price": raw[-1]["close"] if raw else None, "server_time": now_iso()}
 
-@app.get("/api/trend4h")
-def api_trend4h(symbol: str = "BTC_USDT"):
-    symbol = normalize_symbol(symbol)
-    if not symbol:
-        return JSONResponse({"error": "Invalid symbol"}, status_code=400)
+def get_trend4h(symbol, max_age=15.0):
+    """Cached (15 s) meter for one coin. Raises on market-data errors; a stale value is returned if one exists."""
     hit = _trend4h_cache.get(symbol)
-    if hit and time.time() - hit[0] < 15:
+    if hit and time.time() - hit[0] < max_age:
         return hit[1]
     with _trend4h_lock:
         hit = _trend4h_cache.get(symbol)
-        if hit and time.time() - hit[0] < 15:
+        if hit and time.time() - hit[0] < max_age:
             return hit[1]
         try:
             data = compute_trend4h(symbol)
         except Exception as e:
             if hit:
                 return {**hit[1], "stale": True, "warning": describe_market_error(e)}
-            return JSONResponse({"error": describe_market_error(e)}, status_code=503)
+            raise
         _trend4h_cache[symbol] = (time.time(), data)
         return data
+
+@app.get("/api/trend4h")
+def api_trend4h(symbol: str = "BTC_USDT"):
+    symbol = normalize_symbol(symbol)
+    if not symbol:
+        return JSONResponse({"error": "Invalid symbol"}, status_code=400)
+    try:
+        return get_trend4h(symbol)
+    except Exception as e:
+        return JSONResponse({"error": describe_market_error(e)}, status_code=503)
 
 @app.get("/api/klines")
 def api_klines(symbol: str, interval: str = "Min3", limit: int = 300):

@@ -1677,6 +1677,7 @@ function renderTrend(d){
  const lv=d.live||{},sp=v=>(v==null?'-':(v>=0?'+':'')+Number(v).toFixed(2)+'%');
  let h=`EMA${d.fast}/${d.slow} · live spread <b>${sp(lv.spread_pct)}</b> · closed 4H <b>${c||'-'}</b><br>`;
  h+=d.filter_enabled?`<span class="${d.buy_allowed?'ok':'no'}">BUY ${d.buy_allowed?'allowed':'blocked'}</span> · <span class="${d.sell_allowed?'ok':'no'}">SELL ${d.sell_allowed?'allowed':'blocked'}</span>`:'4H filter is OFF';
+ const rv=d.reversal||{};if(rv.buy)h+=`<br><b class="ok">↩ Reversal:</b> meter bounced from ≤${rv.limit_pct}% green, BUY allowed even while closed 4H is bearish.`;if(rv.sell)h+=`<br><b class="no">↩ Reversal:</b> meter turned down from ≥${100-rv.limit_pct}% green, SELL allowed even while closed 4H is bullish.`;
  if(c&&lv.trend&&lv.trend!==c&&lv.trend!=='NEUTRAL')h+=`<br>Live 4H is turning <b>${lv.trend}</b>; the filter flips when this 4H candle closes.`;
  if(d.stale)h+='<br>Data is stale (market feed problem).';
  $('t4-info').innerHTML=h;t4Chips();

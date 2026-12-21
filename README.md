@@ -1,8 +1,25 @@
+# v26 (2026-12-22) - audit fix: exchange positions the bot did not track are now ADOPTED
+
+- **Found in the audit**: a real position on the exchange that is missing from the bot's own list was never managed (no 5m/15m/30m cross exit, no profit lock, no local SL). The Home screenshot showed "No open positions yet" while HyroTrader showed 2 open, no SL, no TP.
+- **Fix**: the position guard thread (same 10 s loop as the SL watchdog) now adopts such positions: entry, size, leverage and margin come from the exchange, the exchange SL (or a freshly attached one) becomes the local SL, and every normal exit rule applies. Only exit crosses that happen after adoption count. Switch off with `ADOPT_EXCHANGE_POSITIONS=false`.
+- Test: `python test_exit_lifecycle.py` (orphan -> adopted -> SL attached -> 5m / 15m cross closes it on the exchange -> local SL still works).
+
+# v25 (2026-12-22) - 1m SMC reversal exception
+
+- Second way to let a counter-4H entry through (besides the 4H meter reversal): a **1m reversal** on closed 1m candles. BUY needs (all after the swing point): fast EMA below slow at the swing low (prior down move), a **liquidity sweep** (the swing low takes out the lowest low of the previous 15 candles and price closes back above that level within 3 candles), a **CHoCH** (a close above the last lower-high pivot) and a fresh **1m EMA2/4 cross up** (at most `ONE_MIN_REV_FRESH`=10 candles old and still in force). SELL is the mirror image. It only runs when the 4H filter would otherwise block the entry; the 5m EMA2/4 cross is still the trigger, SL and the 5m exit are unchanged. Switch off with `ONE_MIN_REVERSAL=false`; `ONE_MIN_REV_LOOKBACK` (90) sets how many 1m candles are scanned.
+- This is a simplified, rule-based version of the 9/15 EMA reversal picture, using the strategy's EMA 2/4 as chosen. The BOS leg of the picture is not coded separately: the EMA cross after the CHoCH stands in for it.
+- Test: `python test_1m_reversal.py`.
+
+# v24 (2026-12-22) - 4H meter reversal rule
+
+- **Reversal exception to the 4H filter**: if the 4H meter touched an extreme (green <= `TREND_REVERSAL_PCT`, default 10, or >= 90) within the last `TREND_REVERSAL_LOOKBACK` (6) 4H candles and is now turning back (live meter value moved away from the extreme vs the last closed candle), the counter-trend entry is allowed: **BUY while closed 4H is still bearish**, **SELL while closed 4H is still bullish**. No data from the meter = stays blocked. Switch off with `TREND_REVERSAL=false`.
+- The Home meter shows a "Reversal" line when this is active, and its BUY/SELL allowed flags include it.
+
 # v21 (2026-12-21) - SL watchdog + 4H EMA trend filter
 
 - **SL watchdog (live)**: a background thread reads the REAL exchange positions every `SL_WATCHDOG_INTERVAL` s (default 10) and makes sure each one has a stop-loss. A position with none gets a position-level SL (the bot's stored stop, else `STOP_LOSS_PCT` from entry clamped inside 80% of the liquidation distance) and it is verified on the exchange. If the stop cannot be attached after `SL_WATCHDOG_MAX_FAILS` (3) tries, or the price is already past where the stop would be, the position is closed at market (`SL_WATCHDOG_BEYOND=rescue` keeps it and puts an emergency stop `SL_WATCHDOG_RESCUE_PCT` % beyond the mark instead). Entries in flight are skipped, and an unreadable exchange never triggers any action. Switch off with `SL_WATCHDOG=false`. State is in `/api/status` > `watchdog`.
-- **4H EMA filter**: the closed 4h EMA fast/slow relationship (same periods as the strategy, 2/4, override with `EMA_4H_FAST` / `EMA_4H_SLOW`) is the only trend filter. 4h bullish -> SELL blocked. 4h bearish -> BUY blocked. No 4h data -> entry blocked. Switch off with `EMA_4H_FILTER=false`. Skipped signals show `4h EMA2/4 is BEARISH: BUY not allowed...`.
-- **5M cross is now also an exit (TP)**: a closed opposite 5M EMA2/4 cross closes the position (15M / 30M stay as backup exits). The same cross may then open the opposite side if the 4H filter allows it, otherwise the bot stays flat. Switch off with `EXIT_5M_CROSS=false`.
+- **Pure 5M entry**: confirmed closed 5M EMA2/4 crossover is the sole entry trigger. The existing 4H EMA2/4 major-trend gate remains ON; 1M/3M/1H are monitor-only and do not gate entries.
+- **15M / 30M TP exits only**: first confirmed closed opposite 15M EMA2/4 cross closes the position (primary); if 15M has not crossed, a confirmed opposite 30M cross closes it (fallback). A 5M opposite cross never closes an open position (`EXIT_5M_CROSS=false`). Exit checks refresh closed candles each scan and log the exact timeframe/candle that triggered the close.
 - **Home: 4H trend LED meter** (green/red split with %, like a depth bar). It follows the live 4H EMA spread, so the green side shrinks as the market turns bearish and the red side shrinks as it turns bullish. The BULLISH/BEARISH pill and the BUY/SELL allowed lines show what the entry filter uses (closed 4H candle). Chips switch coin (BTC/ETH/SOL + coins you hold). API: `/api/trend4h?symbol=`; `TREND_METER_SCALE_PCT` (default 0.6) sets how sensitive the bar is.
 - **Open positions + LIVE exchange positions moved from Home to the Trade tab.**
 - Tests: `python test_trend4h_meter.py`, `python test_sl_watchdog.py`, `python test_4h_ema_filter.py`, `python test_5m_exit.py`.

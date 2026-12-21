@@ -52,6 +52,12 @@ services:
         value: "2"
       - key: EMA_SLOW
         value: "4"
+      # Strategy lock: 5m is entry-only; 15m primary / 30m fallback are the only EMA TP exits.
+      - key: EXIT_5M_CROSS
+        value: "false"
+      # Preserve the major 4H EMA2/4 trend gate; 1H remains context-only.
+      - key: EMA_4H_FILTER
+        value: "true"
       - key: EXIT_MODE
         value: reverse
       - key: TP_RR

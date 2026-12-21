@@ -1,0 +1,30 @@
+EEYHYDRO V27 - TP EXIT FIX
+
+Active strategy contract
+- Entry: confirmed closed 5m EMA2/EMA4 crossover only.
+- TP primary: confirmed closed opposite 15m EMA2/EMA4 crossover.
+- TP fallback: confirmed closed opposite 30m EMA2/EMA4 crossover if the 15m exit has not triggered.
+- 5m opposite cross is entry-only and is LOCKED OFF as an exit.
+- 4h EMA2/EMA4 major trend gate remains ON; 1h remains context-only. No 1m/3m/1h entry filters.
+
+Exit reliability changes
+- MTF exit detector clears its own stale EMA cache entry before fetching closed candles.
+- It only counts opposite crosses whose candle closes after the position opened.
+- It logs the exact confirmed exit timeframe and candle timestamps.
+- It logs whether the live/paper close was confirmed; a failed close leaves the position tracked.
+- API status now exposes mtf_exit_config so the running server can report its active exit rules.
+
+Render blueprint
+- EXIT_5M_CROSS=false
+- EMA_4H_FILTER=true
+
+Validation performed
+- Python compile: PASS
+- test_5m_exit.py: PASS
+- test_exit_lifecycle.py: PASS
+- test_4h_ema_filter.py: PASS
+- test_core_entry_gate.py: PASS
+- test_final_mtf_strategy.py: PASS
+- test_sl_watchdog.py: PASS
+
+Note: a complete pytest collection is not supported by this repository's standalone test scripts (many execute sys.exit at import time). Some unrelated legacy tests assert older strategy behavior or require external dependencies/network access.

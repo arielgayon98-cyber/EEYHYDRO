@@ -1,4 +1,4 @@
-import os, re, time, sqlite3, threading, logging, hmac, base64, json, calendar
+import os, re, time, sqlite3, threading, logging, hmac, base64, json, calendar, math
 import hashlib
 import uuid
 from html import escape as _html_escape
@@ -99,6 +99,7 @@ if SETUP_TF not in ("Min5", "Min15"):
     SETUP_TF = "Min5"
 # Fixed primary/fallback exit monitors. First confirmed opposite cross on 15m or 30m closes the position.
 EXIT_TF = "Min15"  # primary TP cross
+EXIT_5M_CROSS = os.getenv("EXIT_5M_CROSS", "true").strip().lower() in ("1", "true", "yes", "on")   # a closed opposite 5m cross is also an exit (TP)
 EXIT_FALLBACK_TF = "Min30"  # fallback TP cross when 15m has not crossed
 MAIN_TREND_TF = os.getenv("MAIN_TREND_TF", "Min60")
 if MAIN_TREND_TF not in SIGNAL_TFS:
@@ -284,6 +285,29 @@ _STARTUP_BOOT_ID = uuid.uuid4().hex[:12]
 _STARTUP_STARTED_AT = time.time()
 _STARTUP_BASELINED = set()
 _STARTUP_EXCHANGE_READY = not live_exchanges.REQUESTED
+
+# ---- SL WATCHDOG (live): every real position on the exchange must carry a stop-loss. If one has none, the watchdog
+# attaches one; if it cannot (price already past the stop, or repeated failures) it closes the position at market.
+SL_WATCHDOG = os.getenv("SL_WATCHDOG", "true").strip().lower() in ("1", "true", "yes", "on")
+SL_WATCHDOG_INTERVAL = max(3.0, float(os.getenv("SL_WATCHDOG_INTERVAL", "10")))     # seconds between exchange checks
+SL_WATCHDOG_GRACE = max(0.0, float(os.getenv("SL_WATCHDOG_GRACE", "10")))           # seconds an SL-less position is tolerated
+SL_WATCHDOG_MAX_FAILS = max(1, int(os.getenv("SL_WATCHDOG_MAX_FAILS", "3")))        # failed attaches before flattening
+# What to do when a position with no SL is ALREADY past the level its stop would have had (price moved against it):
+#   "close"  (default) = close at market now, exactly what the missing stop would have done.
+#   "rescue" = keep it, but attach an emergency stop SL_WATCHDOG_RESCUE_PCT % beyond the current mark.
+SL_WATCHDOG_BEYOND = os.getenv("SL_WATCHDOG_BEYOND", "close").strip().lower()
+if SL_WATCHDOG_BEYOND not in ("close", "rescue"):
+    SL_WATCHDOG_BEYOND = "close"
+SL_WATCHDOG_RESCUE_PCT = max(0.1, float(os.getenv("SL_WATCHDOG_RESCUE_PCT", "1.0")))
+WATCHDOG_STATE = {"enabled": SL_WATCHDOG, "last_check": None, "last_ok": None, "last_error": None,
+                  "unprotected": [], "events": []}
+_wd_first_seen, _wd_fails = {}, {}
+
+# ---- 4H EMA TREND FILTER: the 5m cross may only trade WITH the closed 4h EMA fast/slow relationship.
+# 4h bullish (fast > slow) -> SELL blocked. 4h bearish (fast < slow) -> BUY blocked. No 4h data -> entry blocked.
+EMA_4H_FILTER = os.getenv("EMA_4H_FILTER", "true").strip().lower() in ("1", "true", "yes", "on")
+EMA_4H_FAST = int(os.getenv("EMA_4H_FAST", "0"))     # 0 = same fast period as the strategy EMA (default 2)
+EMA_4H_SLOW = int(os.getenv("EMA_4H_SLOW", "0"))     # 0 = same slow period as the strategy EMA (default 4)
 SCAN_STATE = {"last_ok": None, "last_error": None, "last_duration": None, "top_count": 0, "running": False,
               "fetched": 0, "errors": 0, "cached": 0, "rate_limited": False, "skipped_symbols": 0,
               "supertrend_timeframe": None, "supertrend_direction": "OFF", "supertrend_last_closed": None}
@@ -1113,16 +1137,61 @@ def get_filter_settings():
     out["supertrend_multiplier"] = 3.0
     return out
 
-def evaluate_filters(sym, signal, closed, curr5, curr10, price):
-    """No directional filters: a confirmed closed 5m EMA2/EMA4 cross is sufficient.
+def ema_4h_periods_info():
+    st = get_strategy()
+    fast = EMA_4H_FAST if EMA_4H_FAST > 0 else st["fast"]
+    slow = EMA_4H_SLOW if EMA_4H_SLOW > 0 else st["slow"]
+    if fast >= slow:                      # misconfigured override: fall back to the strategy periods
+        fast, slow = st["fast"], st["slow"]
+    return {"fast": fast, "slow": slow, "timeframe": "4h"}
 
-    1m and 3m are not entry filters or synchronization gates. 1h is monitor-only.
+def ema_4h_trend_from_candles(candles, fast, slow):
+    """'BULLISH' (fast EMA > slow EMA), 'BEARISH' (fast < slow), 'NEUTRAL' (equal) or None when there is not enough data.
+    Only fully closed 4h candles must be passed in."""
+    closes = [c["close"] for c in candles]
+    ef, es = ema(closes, fast), ema(closes, slow)
+    if not ef or not es:
+        return None
+    f, sl_ = ef[-1], es[-1]
+    return "BULLISH" if f > sl_ else "BEARISH" if f < sl_ else "NEUTRAL"
+
+def ema_4h_check(sym, signal):
+    """4h trend gate (EMA cross state on the last CLOSED 4h candle): no BUY while 4h is bearish, no SELL while 4h is bullish.
+    Returns (allowed, note). Missing / insufficient 4h data blocks the entry (fail closed); a rate limit is re-raised so the
+    scanner retries the same candle later."""
+    if not EMA_4H_FILTER:
+        return True, "4h EMA filter OFF"
+    info = ema_4h_periods_info()
+    fast, slow = info["fast"], info["slow"]
+    try:
+        candles = fetch_confirmed_htf(sym, "Hour4")
+    except RateLimited:
+        raise
+    except Exception as e:
+        return False, f"4h EMA{fast}/{slow} filter: 4h data unavailable ({type(e).__name__}); entry blocked"
+    trend = ema_4h_trend_from_candles(candles, fast, slow)
+    if trend is None:
+        return False, f"4h EMA{fast}/{slow} filter: not enough closed 4h candles ({len(candles)}); entry blocked"
+    if signal == "LONG" and trend == "BEARISH":
+        return False, f"4h EMA{fast}/{slow} is BEARISH: BUY not allowed against the 4h trend"
+    if signal == "SHORT" and trend == "BULLISH":
+        return False, f"4h EMA{fast}/{slow} is BULLISH: SELL not allowed against the 4h trend"
+    return True, f"4h EMA{fast}/{slow} {trend}: {'BUY' if signal == 'LONG' else 'SELL'} allowed"
+
+def evaluate_filters(sym, signal, closed, curr5, curr10, price):
+    """Entry = a confirmed closed 5m EMA cross AND the 4h EMA trend agrees (no BUY if 4h bearish, no SELL if 4h bullish).
+
+    1m, 3m and 1h are not entry filters or synchronization gates. 4h is the only trend filter.
     Position limits, direction lock, data integrity, and SL/risk checks remain
     execution-safety controls and are not market-direction filters.
     """
     _EVAL_CTX.clear()
     fast, slow = get_strategy()["fast"], get_strategy()["slow"]
-    note = f"PURE 5m EMA{fast}/{slow} confirmed crossover; no 1m/3m/1h entry filter"
+    ok4, note4 = ema_4h_check(sym, signal)
+    if not ok4:
+        record_decision(sym, signal, False, "EMA_4H_TREND", note4, None)
+        return False, note4
+    note = f"5m EMA{fast}/{slow} confirmed crossover | {note4}"
     record_decision(sym, signal, True, "", "", None)
     return True, note
 
@@ -2346,7 +2415,8 @@ def manage_mtf_exits(prices):
         except Exception as exc:
             log.warning("1h warning unavailable for %s (exit checks continue): %s", symbol, exc)
         exit_reason = None
-        for timeframe, label in (("Min15", "15m primary"), ("Min30", "30m fallback")):
+        exit_tfs = (("Min5", "5m"),) if EXIT_5M_CROSS else ()
+        for timeframe, label in exit_tfs + (("Min15", "15m primary"), ("Min30", "30m fallback")):
             try:
                 if ema_timeframe_exit_confirmed(symbol, side, timeframe, opened_at):
                     exit_reason = f"{label} confirmed opposite EMA crossover (MTF TP exit)"
@@ -2393,9 +2463,14 @@ def process_signal(symbol, signal, candle_time, e5, e10, volume, price, filters_
         closed_old = False
         if cur and _ignores_opposite_cross(CURRENT_STRAT["exit_mode"]):
             return finish("IGNORED", f"TP mode: {cur['side']} still open, waiting for TP / SL (opposite cross is not an exit)")
-        if cur:
-            # The 5m entry trigger is not an exit trigger: never exit an open position on its opposite cross.
-            # The independent 15m monitor above is the only EMA-based exit confirmation.
+        if cur and EXIT_5M_CROSS:
+            # A confirmed (closed) opposite 5m EMA cross is an exit (TP). The same cross may then open the new side
+            # if the entry filters (4h EMA trend, caps, lock) allow it; otherwise the bot stays flat.
+            if not _close(c, symbol, price, f"5m confirmed opposite EMA {fast}/{slow} crossover (5m TP exit)"):
+                return finish("IGNORED", f"{cur['side']} 5m opposite cross seen but the close failed; position kept")
+            closed_old = True
+        elif cur:
+            # 5m exit disabled (EXIT_5M_CROSS=false): only the confirmed 15m primary / 30m fallback cross exits.
             return finish("IGNORED", f"{cur['side']} HOLD: opposite 5m cross is not the exit rule; waiting for confirmed 15m primary / 30m fallback EMA2/EMA4 opposite cross")
         if not filters_ok:
             prefix = "closed opposite position; " if closed_old else ""
@@ -2962,6 +3037,105 @@ def limit_worker():
             log.exception("Limit-order check failed")
         time.sleep(3)
 
+def _wd_event(text):
+    WATCHDOG_STATE["events"] = ([{"at": now_iso(), "msg": text}] + WATCHDOG_STATE["events"])[:20]
+
+def watchdog_sl_level(side, entry, mark, lev, local_sl=None):
+    """Stop level for a position that has none. A level the bot already stored wins; otherwise STOP_LOSS_PCT from entry,
+    clamped inside 80% of the liquidation distance (same rule as a fresh live entry)."""
+    if local_sl:
+        return float(local_sl)
+    ref = entry or mark
+    sgn = 1 if side == "LONG" else -1
+    lev = float(lev or get_leverage() or 1)
+    max_dist = ref * max(1 / lev - MAINT_MARGIN_RATE, 0.0005) * 0.8
+    dist = min(ref * (STOP_LOSS_PCT or 2.0) / 100, max_dist)
+    return ref - sgn * dist
+
+def _wd_flatten(item, mark, why):
+    """Close an unprotectable real position. Uses the normal close path when the bot tracks it (keeps the DB in sync)."""
+    sym, side = item["symbol"], item["side"]
+    with db() as c:
+        tracked = c.execute("SELECT live FROM positions WHERE symbol=?", (sym,)).fetchone()
+    if tracked and tracked["live"]:
+        ok = paper_close(sym, mark, f"SL WATCHDOG: {why}")
+    else:
+        try:
+            live_exchanges.close_position(sym, side, mark)
+            ok = True
+        except live_exchanges.LiveError as e:
+            log.critical("SL WATCHDOG could not close %s %s: %s", side, sym, e)
+            ok = False
+    _wd_event(f"{'CLOSED' if ok else 'CLOSE FAILED'} {side} {sym}: {why}")
+    log.critical("SL WATCHDOG %s %s %s: %s", "CLOSED" if ok else "CLOSE FAILED", side, sym, why)
+    if ok:
+        _wd_first_seen.pop((sym, side), None); _wd_fails.pop((sym, side), None)
+    return ok
+
+def sl_watchdog_once():
+    """One pass: read real positions from the exchange (never the cache) and protect every one that has no stop-loss."""
+    if not (SL_WATCHDOG and live_exchanges.REQUESTED):
+        return
+    WATCHDOG_STATE["last_check"] = now_iso()
+    snap = live_exchanges.positions(force=True)
+    if not snap.get("ok"):
+        WATCHDOG_STATE["last_error"] = snap.get("error") or "exchange positions unavailable"
+        return                                   # never act on data that could not be read
+    WATCHDOG_STATE["last_error"] = None
+    WATCHDOG_STATE["last_ok"] = WATCHDOG_STATE["last_check"]
+    with db() as c:
+        local = {r["symbol"]: dict(r) for r in c.execute("SELECT * FROM positions WHERE live=1").fetchall()}
+    now = time.time()
+    unprotected, alive = [], set()
+    for it in snap.get("items", []):
+        key = (it["symbol"], it["side"])
+        alive.add(key)
+        if it.get("sl") is not None:
+            _wd_first_seen.pop(key, None); _wd_fails.pop(key, None)
+            continue
+        if live_exchanges.is_opening(it["symbol"]):
+            continue                              # entry in flight: its own SL is being attached right now
+        unprotected.append(f"{it['side']} {it['symbol']}")
+        first = _wd_first_seen.setdefault(key, now)
+        if now - first < SL_WATCHDOG_GRACE:
+            continue
+        side, entry, mark = it["side"], it.get("entry"), it.get("mark") or it.get("entry")
+        if not mark:
+            continue
+        lvl = watchdog_sl_level(side, entry, mark, it.get("leverage"), (local.get(it["symbol"]) or {}).get("sl_level"))
+        beyond = (side == "LONG" and lvl >= mark) or (side == "SHORT" and lvl <= mark)
+        if beyond and SL_WATCHDOG_BEYOND == "close":
+            _wd_flatten(it, mark, f"no SL and price {mark} already beyond the stop level {lvl:.6g}")
+            continue
+        if beyond:                                # "rescue": emergency stop just beyond the current mark
+            lvl = mark * (1 - SL_WATCHDOG_RESCUE_PCT / 100) if side == "LONG" else mark * (1 + SL_WATCHDOG_RESCUE_PCT / 100)
+        try:
+            live_exchanges.attach_stop(it["symbol"], side, lvl)
+            _wd_fails.pop(key, None); _wd_first_seen.pop(key, None)
+            with db() as c:
+                c.execute("UPDATE positions SET sl_level=?, protection_status='VERIFIED' WHERE symbol=? AND live=1", (lvl, it["symbol"]))
+            _wd_event(f"SL ATTACHED {side} {it['symbol']} @ {lvl:.6g}")
+            log.warning("SL WATCHDOG attached stop-loss %s %s @ %s (position had none)", side, it["symbol"], lvl)
+        except live_exchanges.LiveError as e:
+            _wd_fails[key] = _wd_fails.get(key, 0) + 1
+            log.error("SL WATCHDOG attach failed %s %s (%d/%d): %s", side, it["symbol"], _wd_fails[key], SL_WATCHDOG_MAX_FAILS, e)
+            _wd_event(f"ATTACH FAILED {side} {it['symbol']} ({_wd_fails[key]}/{SL_WATCHDOG_MAX_FAILS}): {str(e)[:120]}")
+            if _wd_fails[key] >= SL_WATCHDOG_MAX_FAILS:
+                _wd_flatten(it, mark, "stop-loss could not be attached")
+    for key in [k for k in list(_wd_first_seen) if k not in alive]:
+        _wd_first_seen.pop(key, None); _wd_fails.pop(key, None)
+    WATCHDOG_STATE["unprotected"] = unprotected
+
+def sl_watchdog_worker():
+    log.info("SL WATCHDOG started: interval=%ss grace=%ss max_fails=%s enabled=%s", SL_WATCHDOG_INTERVAL, SL_WATCHDOG_GRACE,
+             SL_WATCHDOG_MAX_FAILS, SL_WATCHDOG)
+    while True:
+        try:
+            sl_watchdog_once()
+        except Exception:
+            log.exception("SL watchdog pass failed")
+        time.sleep(SL_WATCHDOG_INTERVAL)
+
 def close_position(body):
     """Manual MARKET close {symbol} at the live ticker price. Returns (http_code, payload)."""
     symbol = normalize_symbol(body.get("symbol")) if isinstance(body, dict) else None
@@ -3364,6 +3538,7 @@ async def lifespan(app_):
         threading.Thread(target=worker, daemon=True, name="paper-scanner").start()
         threading.Thread(target=bias_worker, daemon=True, name="bias-favorites").start()
         threading.Thread(target=limit_worker, daemon=True, name="limit-orders").start()
+        threading.Thread(target=sl_watchdog_worker, daemon=True, name="sl-watchdog").start()
     yield
 
 app = FastAPI(title="EEYHYDRO Paper Bot", lifespan=lifespan)
@@ -3722,6 +3897,7 @@ def status():
                 "live": {"requested": live_exchanges.REQUESTED, "blocked": live_exchanges.blocked_reason(), "exchange": live_exchanges.EXCHANGE,
                          "margin": live_exchanges.MARGIN, "max_leverage": live_exchanges.MAX_LEVERAGE,
                          "max_positions": live_exchanges.MAX_POSITIONS},
+                "watchdog": WATCHDOG_STATE, "ema_4h_filter": {"enabled": EMA_4H_FILTER, **ema_4h_periods_info()},
                 "server_time": now_iso()}
     except Exception as e:
         return JSONResponse({"error": str(e), "mode": "PAPER"}, status_code=503)
@@ -3861,6 +4037,63 @@ def api_bias(symbol: str):
                 return {**hit[1], "stale": True, "warning": describe_market_error(e)}
             return JSONResponse({"error": describe_market_error(e)}, status_code=503)
         _bias_cache[symbol] = (time.time(), data)
+        return data
+
+TREND_METER_SCALE_PCT = max(0.05, float(os.getenv("TREND_METER_SCALE_PCT", "0.6")))   # 4h EMA spread (%) that moves the meter ~76% to one side
+_trend4h_cache, _trend4h_lock = {}, threading.Lock()
+
+def compute_trend4h(symbol):
+    """4h trend meter. `closed` = what the entry filter uses (closed 4h candles only). `live` also includes the forming
+    4h candle so the meter moves during the candle. green_pct/red_pct = 50 +/- 50*tanh(live EMA spread / scale)."""
+    info = ema_4h_periods_info()
+    fast, slow = info["fast"], info["slow"]
+    now = time.time()
+    sec = SIGNAL_TFS["Hour4"][0]
+    raw = normalize_klines(fetch_klines(symbol, "Hour4", start=int(now) - 200 * sec, priority=True))
+    raw.sort(key=lambda x: x["time"])
+    closed = [c for c in raw if c["time"] + sec + CANDLE_SETTLE_SECONDS <= now]
+    def spread(cs):
+        closes = [c["close"] for c in cs]
+        ef, es = ema(closes, fast), ema(closes, slow)
+        if not ef or not es or not es[-1]:
+            return None
+        return (ef[-1] - es[-1]) / es[-1] * 100.0
+    def label(sp, eps=1e-9):
+        return None if sp is None else "BULLISH" if sp > eps else "BEARISH" if sp < -eps else "NEUTRAL"
+    sp_closed, sp_live = spread(closed), spread(raw)
+    if sp_live is None:
+        sp_live = sp_closed
+    if sp_live is None:
+        raise MarketDataError("not enough 4h candles")
+    score = math.tanh(sp_live / TREND_METER_SCALE_PCT)
+    green = int(round(50 + 50 * score)); green = min(100, max(0, green))
+    tr = label(sp_closed)
+    return {"symbol": symbol, "fast": fast, "slow": slow, "filter_enabled": EMA_4H_FILTER,
+            "closed": {"trend": tr, "spread_pct": None if sp_closed is None else round(sp_closed, 4)},
+            "live": {"trend": label(sp_live), "spread_pct": round(sp_live, 4), "score": round(score, 4)},
+            "green_pct": green, "red_pct": 100 - green,
+            "buy_allowed": tr != "BEARISH" if tr else False, "sell_allowed": tr != "BULLISH" if tr else False,
+            "price": raw[-1]["close"] if raw else None, "server_time": now_iso()}
+
+@app.get("/api/trend4h")
+def api_trend4h(symbol: str = "BTC_USDT"):
+    symbol = normalize_symbol(symbol)
+    if not symbol:
+        return JSONResponse({"error": "Invalid symbol"}, status_code=400)
+    hit = _trend4h_cache.get(symbol)
+    if hit and time.time() - hit[0] < 15:
+        return hit[1]
+    with _trend4h_lock:
+        hit = _trend4h_cache.get(symbol)
+        if hit and time.time() - hit[0] < 15:
+            return hit[1]
+        try:
+            data = compute_trend4h(symbol)
+        except Exception as e:
+            if hit:
+                return {**hit[1], "stale": True, "warning": describe_market_error(e)}
+            return JSONResponse({"error": describe_market_error(e)}, status_code=503)
+        _trend4h_cache[symbol] = (time.time(), data)
         return data
 
 @app.get("/api/klines")

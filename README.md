@@ -1,3 +1,12 @@
+# v21 (2026-12-21) - SL watchdog + 4H EMA trend filter
+
+- **SL watchdog (live)**: a background thread reads the REAL exchange positions every `SL_WATCHDOG_INTERVAL` s (default 10) and makes sure each one has a stop-loss. A position with none gets a position-level SL (the bot's stored stop, else `STOP_LOSS_PCT` from entry clamped inside 80% of the liquidation distance) and it is verified on the exchange. If the stop cannot be attached after `SL_WATCHDOG_MAX_FAILS` (3) tries, or the price is already past where the stop would be, the position is closed at market (`SL_WATCHDOG_BEYOND=rescue` keeps it and puts an emergency stop `SL_WATCHDOG_RESCUE_PCT` % beyond the mark instead). Entries in flight are skipped, and an unreadable exchange never triggers any action. Switch off with `SL_WATCHDOG=false`. State is in `/api/status` > `watchdog`.
+- **4H EMA filter**: the closed 4h EMA fast/slow relationship (same periods as the strategy, 2/4, override with `EMA_4H_FAST` / `EMA_4H_SLOW`) is the only trend filter. 4h bullish -> SELL blocked. 4h bearish -> BUY blocked. No 4h data -> entry blocked. Switch off with `EMA_4H_FILTER=false`. Skipped signals show `4h EMA2/4 is BEARISH: BUY not allowed...`.
+- **5M cross is now also an exit (TP)**: a closed opposite 5M EMA2/4 cross closes the position (15M / 30M stay as backup exits). The same cross may then open the opposite side if the 4H filter allows it, otherwise the bot stays flat. Switch off with `EXIT_5M_CROSS=false`.
+- **Home: 4H trend LED meter** (green/red split with %, like a depth bar). It follows the live 4H EMA spread, so the green side shrinks as the market turns bearish and the red side shrinks as it turns bullish. The BULLISH/BEARISH pill and the BUY/SELL allowed lines show what the entry filter uses (closed 4H candle). Chips switch coin (BTC/ETH/SOL + coins you hold). API: `/api/trend4h?symbol=`; `TREND_METER_SCALE_PCT` (default 0.6) sets how sensitive the bar is.
+- **Open positions + LIVE exchange positions moved from Home to the Trade tab.**
+- Tests: `python test_trend4h_meter.py`, `python test_sl_watchdog.py`, `python test_4h_ema_filter.py`, `python test_5m_exit.py`.
+
 # EEYHYDRO TERMINAL v20 (2026-12-21)
 
 - **Brand**: EEYHYDRO everywhere (app, login, manifest, service worker, render.yaml). New original logo: hexagon vault + "E" made of order-book bars + a water drop (`eeyhydro-logo.svg`, all PWA icons regenerated). Remove the old home-screen app and install again to see the new icon.

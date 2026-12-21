@@ -67,6 +67,18 @@ def protection_failed_symbols():
     with _ENTRY_BLOCK_LOCK:
         return {k: dict(v) for k, v in _PROTECTION_FAILED_SYMBOLS.items()}
 
+# V19: symbols whose entry is in flight (fill -> SL attach). The SL watchdog must not touch these.
+_OPENING = {}
+_OPENING_LOCK = threading.Lock()
+def _opening_add(internal_symbol):
+    with _OPENING_LOCK: _OPENING[_base_symbol(internal_symbol)] = time.time()
+def _opening_done(internal_symbol):
+    with _OPENING_LOCK: _OPENING.pop(_base_symbol(internal_symbol), None)
+def is_opening(internal_symbol, max_age=90):
+    with _OPENING_LOCK:
+        t = _OPENING.get(_base_symbol(internal_symbol))
+    return t is not None and time.time() - t < max_age
+
 # Per-process details from the last verified live entry; persisted by app.py immediately.
 _PROTECTION_DETAILS = {}
 def protection_details(internal_symbol):
@@ -449,6 +461,7 @@ def open_position(internal_symbol, side, price, margin, leverage, sl, tp=None):
         import mexc_live
         return mexc_live.open_position(internal_symbol,side,price,margin,leverage,sl,tp)
     client=_client(); symbol=None; entry_order=None
+    _opening_add(internal_symbol)
     try:
         symbol,market=_market(client,internal_symbol)
         if _bybit_family() or EXCHANGE == 'bitget':
@@ -529,6 +542,7 @@ def open_position(internal_symbol, side, price, margin, leverage, sl, tp=None):
     except LiveError: raise
     except Exception as e: raise LiveError(f'{EXCHANGE} live entry failed: {type(e).__name__}: {e}') from e
     finally:
+        _opening_done(internal_symbol)
         try: client.close()
         except Exception: pass
 
@@ -579,6 +593,35 @@ def close_position(internal_symbol,side,price):
         raise LiveError(f'Close submitted but {symbol} still appears open on {EXCHANGE}; will not mark locally closed')
     except LiveError: raise
     except Exception as e: raise LiveError(f'{EXCHANGE} live close failed: {type(e).__name__}: {e}') from e
+    finally:
+        try: client.close()
+        except Exception: pass
+
+def attach_stop(internal_symbol, side, stop):
+    """V19 SL WATCHDOG: attach an exchange-side stop-loss to an ALREADY OPEN position that has none, then verify it
+    through the same read-back used at entry. Raises LiveError if the stop cannot be confirmed (caller flattens)."""
+    if EXCHANGE=='mexc':
+        raise LiveError('attach_stop is not supported on MEXC; watchdog will flatten instead')
+    client=_client()
+    try:
+        symbol,market=_market(client,internal_symbol)
+        p=_position(client,symbol,side)
+        if not p: raise LiveError(f'{symbol} has no open {side} position on {EXCHANGE}')
+        info=p.get('info') or {}
+        avg=float(p.get('entryPrice') or info.get('avgPrice') or 0)
+        mark=float(p.get('markPrice') or info.get('markPrice') or 0)
+        contracts=float(p.get('contracts') or 0)
+        ref=mark or avg
+        if ref<=0: raise LiveError('No usable reference price for the position')
+        stop=float(client.price_to_precision(symbol,stop))
+        long_=side=='LONG'
+        if (long_ and stop>=ref) or (not long_ and stop<=ref):
+            raise LiveError(f'Stop {stop} is already beyond mark {ref} for {side}; cannot attach')
+        _protect(client,symbol,market,side,contracts,stop,None,ref)     # tp=None: an existing exchange TP is left untouched
+        _POS_CACHE['t']=0.0                                              # next positions() call re-reads the exchange
+        return {'ok':True,'stop':stop,'mark':ref}
+    except LiveError: raise
+    except Exception as e: raise LiveError(f'{EXCHANGE} attach_stop failed: {type(e).__name__}: {e}') from e
     finally:
         try: client.close()
         except Exception: pass
@@ -655,13 +698,13 @@ def preflight():
 _POS_CACHE = {'t': 0.0, 'v': None}
 _POS_LAST_SUCCESS = None
 _POS_LOCK = threading.Lock()
-def positions():
+def positions(force=False):
     """Open USDT perpetual positions read straight from the LIVE_EXCHANGE account (read-only, cached 8 s).
     Includes positions the bot is not tracking, with the exchange-side SL/TP when the exchange reports them."""
     global _POS_LAST_SUCCESS
     _POS_LOCK.acquire()
     now = time.time(); c = _POS_CACHE
-    if c['v'] is not None and now - c['t'] < 8:
+    if not force and c['v'] is not None and now - c['t'] < 8:
         result = dict(c['v']); _POS_LOCK.release(); return result
     out = {'exchange': EXCHANGE, 'ok': False, 'items': [], 'last_attempt_at': _utc_now()}
     client = None

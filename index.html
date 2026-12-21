@@ -53,6 +53,28 @@ input,select{font:inherit}
 .hero .lbl{font-size:13px;color:#9eacc0;font-weight:600}
 .hero .big{font-size:31px;font-weight:800;letter-spacing:-.035em;margin:4px 0 8px;line-height:1.05;position:relative;z-index:1}
 .hero .foot{display:flex;gap:20px;flex-wrap:wrap;font-size:13px;color:#8392a8}.hero .foot b{color:var(--text);font-weight:700;margin-left:4px}
+/* ---- 4H trend LED meter (Home) ---- */
+.trend4h{padding:14px}
+.t4head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px}
+.t4head h2{margin:0;font-size:15px}.t4head h2 span{color:var(--accent)}
+.t4head small{color:var(--muted);font-size:11.5px}
+.t4pill{font:800 11px var(--mono);letter-spacing:.06em;padding:5px 9px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.t4pill.bull{color:var(--green);border-color:#00d69a66;background:#00d69a14}.t4pill.bear{color:var(--red);border-color:#ff547066;background:#ff547014}
+.t4pct{display:flex;justify-content:space-between;font:800 22px var(--mono);margin-bottom:8px;font-variant-numeric:tabular-nums}
+.t4pct .g{color:var(--green)}.t4pct .r{color:var(--red)}
+.t4led{display:flex;gap:3px;height:26px}
+.t4led i{flex:1;border-radius:4px;background:var(--green);box-shadow:0 0 9px #00d69a88;transition:background .55s ease,box-shadow .55s ease,transform .55s ease;transition-delay:calc(var(--i)*14ms)}
+.t4led i.r{background:var(--red);box-shadow:0 0 9px #ff547088}
+.t4led i.edge{animation:t4pulse 1.1s ease-in-out infinite;transform:scaleY(1.28)}
+@keyframes t4pulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.6)}}
+@media (prefers-reduced-motion:reduce){.t4led i,.t4led i.edge{transition:none;animation:none}}
+.t4lab{display:flex;justify-content:space-between;font:700 10px var(--mono);letter-spacing:.08em;color:var(--dim);margin:6px 0 8px}
+.t4info{font-size:12px;color:var(--muted);line-height:1.45}.t4info b{color:var(--text)}
+.t4info .ok{color:var(--green)}.t4info .no{color:var(--red)}
+.t4chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.t4chips button{font:700 11.5px var(--mono);padding:5px 10px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--muted)}
+.t4chips button.on{color:var(--accent);border-color:var(--accent)}
+html.eey .t4led i{box-shadow:none}
 .statgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
 .stat{background:linear-gradient(150deg,#131d2a,#0f1520);border:1px solid #253247;border-radius:14px;padding:13px 14px;min-width:0}
 .stat .k{font-size:12.5px;color:#95a4b9;font-weight:600}.stat .v{font-size:18px;font-weight:800;letter-spacing:-.02em;margin-top:4px;white-space:nowrap}.stat .s{font-size:12px;color:var(--dim);margin-top:2px}
@@ -777,6 +799,14 @@ html.eey .tkbar{background:#f4fafc;border-color:#d8e8ee}html.eey .aisheet{backgr
   <button class="eey-act-btn" type="button" onclick="switchTab('markets')"><span class="eey-act-ico">▥</span><span>Markets</span></button>
   <button class="eey-act-btn" type="button" onclick="switchTab('settings')"><span class="eey-act-ico">⚙</span><span>Bot Setup</span></button>
  </div>
+<section class="card trend4h" id="trend4h" aria-label="4H trend meter">
+  <div class="t4head"><div><h2>4H trend <span id="t4-sym">BTC</span></h2><small id="t4-sub">EMA cross on the 4h chart · only filter for entries</small></div><span class="t4pill" id="t4-pill">…</span></div>
+  <div class="t4pct"><span class="g" id="t4-g">50%</span><span class="r" id="t4-r">50%</span></div>
+  <div class="t4led" id="t4-led" role="img" aria-label="Trend meter"></div>
+  <div class="t4lab"><span>BULLISH</span><span>BEARISH</span></div>
+  <div class="t4info" id="t4-info">Loading 4H trend…</div>
+  <div class="t4chips" id="t4-chips"></div>
+ </section>
  <div class="statgrid">
   <div class="stat"><div class="k">Realized PnL</div><div class="v" id="realized">$0.00</div><div class="s">Closed trades</div></div>
   <div class="stat"><div class="k">Unrealized PnL</div><div class="v" id="unrealized">$0.00</div><div class="s">Open positions</div></div>
@@ -807,8 +837,6 @@ html.eey .tkbar{background:#f4fafc;border-color:#d8e8ee}html.eey .aisheet{backgr
    <div hidden><span id="mf-st-lbl"></span><b id="mf-st"></b><span id="mf-ema-lbl"></span><b id="mf-ema"></b><b id="mf-perm"></b><b id="mf-reason"></b><span ></span></div>
   </div>
   <p class="help" id="mf-note"></p></section>
- <section class="card"><div class="cardhead"><h2>Open positions</h2><button class="link" onclick="switchTab('trades','positions')">See all</button></div><div id="positionpreview"><div class="empty">No open positions</div></div></section>
- <section class="card" id="livepos" style="display:none"></section>
  <section class="card"><div class="cardhead"><h2>Equity curve</h2></div><div class="eqbox" id="equitybox"></div><div class="eqlab"><span>Realized</span><span>Including open PnL</span></div></section>
  <section class="card"><div class="cardhead"><div><h2>Top gainers</h2><small>MEXC USDT perpetuals · market info</small></div><button class="link" onclick="switchTab('markets')">All markets</button></div><div id="gainers"><div class="empty">Connecting to MEXC…</div></div></section>
  <section class="card"><div class="cardhead"><h2>Recent trades</h2><button class="link" onclick="switchTab('trades','history')">History</button></div><div id="recenttrades"><div class="empty">No trades yet</div></div></section>
@@ -891,6 +919,8 @@ html.eey .tkbar{background:#f4fafc;border-color:#d8e8ee}html.eey .aisheet{backgr
  </section>
  <section class="card" id="activepos"></section>
  <section class="card" id="pendingord" style="display:none"></section>
+ <section class="card"><div class="cardhead"><h2>Open positions</h2><button class="link" onclick="switchTab('trades','positions')">See all</button></div><div id="positionpreview"><div class="empty">No open positions</div></div></section>
+ <section class="card" id="livepos" style="display:none"></section>
  <div class="attrib"><span style="color:#22d3ee">━</span> EMA <span id="lg-fast">5</span> &nbsp; <span style="color:#ffb938">━</span> EMA <span id="lg-slow">10</span> &nbsp;·&nbsp; Turn on Buy / Sell banners, Wyckoff and more from <b>ƒx Indicators</b> on the chart. Tap <b>✦ AI</b> for coin info and the Wyckoff read. Built-in EEYHYDRO chart, powered by TradingView Lightweight Charts™.</div>
 </section>
 
@@ -1634,6 +1664,26 @@ $('mkmore').addEventListener('click',()=>{mk.limit+=120;renderMarkets()});
 async function loadContracts(){try{const j=await getJSON('/api/contracts');if(j&&j.items&&Object.keys(j.items).length){ICONS=j.items;if(lastStatus)render(lastStatus,lastTrades,lastSignals,lastArmed);renderMarkets()}}catch(e){}}
 
 /* ---------------------------------------------------------------- boot */
+/* ---- 4H trend LED meter ---- */
+const T4N=24;let t4Sym='BTC_USDT',t4Busy=false,t4Last=null;
+(function(){const led=document.getElementById('t4-led');if(!led)return;for(let i=0;i<T4N;i++){const e=document.createElement('i');e.style.setProperty('--i',i);led.appendChild(e)}})();
+function t4Chips(){const base=['BTC_USDT','ETH_USDT','SOL_USDT'],st=lastStatus||{},held=((st.live_positions&&st.live_positions.ok)?(st.live_positions.items||[]):(st.positions||[])).map(x=>x.symbol);const all=[...new Set([...base,...held])].slice(0,7);const box=$('t4-chips');if(!box)return;const key=all.join(',')+'|'+t4Sym;if(box.dataset.k===key)return;box.dataset.k=key;box.innerHTML=all.map(x=>`<button type="button" data-s="${esc(x)}" class="${x===t4Sym?'on':''}">${esc(baseOf(x))}</button>`).join('')}
+function renderTrend(d){
+ if(!$('t4-led'))return;t4Last=d;
+ $('t4-sym').textContent=baseOf(d.symbol);
+ const g=d.green_pct,r=d.red_pct;$('t4-g').textContent=g+'%';$('t4-r').textContent=r+'%';
+ const on=Math.round(g/100*T4N);document.querySelectorAll('#t4-led i').forEach((e,i)=>{e.classList.toggle('r',i>=on);e.classList.toggle('edge',on>0&&on<T4N&&(i===on-1||i===on))});
+ const c=d.closed&&d.closed.trend,pill=$('t4-pill');pill.textContent=c?c:'NO DATA';pill.className='t4pill '+(c==='BULLISH'?'bull':c==='BEARISH'?'bear':'');
+ const lv=d.live||{},sp=v=>(v==null?'-':(v>=0?'+':'')+Number(v).toFixed(2)+'%');
+ let h=`EMA${d.fast}/${d.slow} · live spread <b>${sp(lv.spread_pct)}</b> · closed 4H <b>${c||'-'}</b><br>`;
+ h+=d.filter_enabled?`<span class="${d.buy_allowed?'ok':'no'}">BUY ${d.buy_allowed?'allowed':'blocked'}</span> · <span class="${d.sell_allowed?'ok':'no'}">SELL ${d.sell_allowed?'allowed':'blocked'}</span>`:'4H filter is OFF';
+ if(c&&lv.trend&&lv.trend!==c&&lv.trend!=='NEUTRAL')h+=`<br>Live 4H is turning <b>${lv.trend}</b>; the filter flips when this 4H candle closes.`;
+ if(d.stale)h+='<br>Data is stale (market feed problem).';
+ $('t4-info').innerHTML=h;t4Chips();
+}
+async function loadTrend(){if(t4Busy)return;t4Busy=true;try{const d=await getJSON('/api/trend4h?symbol='+encodeURIComponent(t4Sym));if(d.error){$('t4-info').textContent='4H trend unavailable: '+d.error;$('t4-pill').textContent='NO DATA';$('t4-pill').className='t4pill';t4Chips()}else if(d.symbol===t4Sym)renderTrend(d)}catch(e){}finally{t4Busy=false}}
+document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('#t4-chips button');if(!b)return;t4Sym=b.dataset.s;$('t4-chips').dataset.k='';t4Chips();loadTrend()});
+setInterval(()=>{if(activeTab==='home'&&!document.hidden)loadTrend()},15000);loadTrend();t4Chips();
 refreshAll();loadContracts();let cTick=0;setInterval(()=>{if(!Object.keys(ICONS).length||++cTick%10===0)loadContracts()},60000);
 setInterval(()=>{if(!document.hidden)refreshAll()},5000);
 setInterval(()=>{if(activeTab==='markets'&&!document.hidden)loadMarkets()},5000);

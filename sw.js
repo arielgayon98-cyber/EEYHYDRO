@@ -1,5 +1,5 @@
 // Bump CACHE_VERSION whenever index.html or other shell files change.
-const CACHE_VERSION='v69-20261221-pure5m-ema24-cross-exit';
+const CACHE_VERSION='v70-20261221-trend4h-led-meter';
 const CACHE='eeyhydro-pwa-'+CACHE_VERSION;
 const SHELL=['/','/manifest.webmanifest','/static/icon-192.png','/static/icon-512.png','/static/icon-maskable-192.png','/static/icon-maskable-512.png'];
 // allSettled: one failing/401 URL must not abort the whole install

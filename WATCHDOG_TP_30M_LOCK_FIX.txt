@@ -1,0 +1,40 @@
+EEYHYDRO PATCH NOTES — SL+TP WATCHDOG / 30M POSITION LOCK
+Date: 2026-12-25
+
+1) Exchange-side TP watchdog
+- Watchdog now reads actual exchange positions and checks SL and TP independently.
+- If SL exists but TP is missing, it attaches only the missing TP; it does not overwrite the SL.
+- If SL is missing, it repairs SL first, then calculates and attaches TP.
+- TP is calculated from the actual entry-to-SL risk distance multiplied by saved TP_RR and TP_MULTIPLIER settings.
+- Existing exchange TP is not duplicated.
+- Bybit/HyroTrader TP attachment uses position-level V5 trading-stop and verifies the TP by reading the position back.
+- TP attachment failures are logged and retried; an existing verified SL is retained.
+- A TP is not reported as verified until the exchange confirms it.
+
+2) Exit / lock behavior
+- Fixed price TP is active independently of the selected EMA exit mode.
+- 15M opposite EMA crosses are HOLD-only while a position is open.
+- Only a confirmed opposite 30M EMA cross can perform the MTF EMA exit.
+- An open position is not closed/reversed by an opposite 5M entry signal.
+- After any exit, same-side re-entry remains locked. The lock can only be cleared by a confirmed opposite 30M EMA cross occurring after the prior close.
+
+3) Dashboard connection notice
+- Removed the large red server warning banner from the page.
+- Small header connection status remains so a real feed/server problem is still visible.
+- API request timeout increased from 12s to 45s to reduce false abort warnings during host wake-up.
+
+4) Validation
+- Python compilation: app.py and live_exchanges.py passed.
+- All inline JavaScript blocks passed node --check.
+- New test_sl_tp_watchdog.py passed:
+  * missing TP repaired while existing SL is preserved
+  * missing SL repaired before TP
+  * existing TP not duplicated
+  * 15M exit ignored / 30M only
+  * fixed price TP works even in reverse/cross exit mode
+
+Deployment note:
+- Replace project files and redeploy.
+- Keep the existing persistent database disk and environment variables.
+- The exchange-side TP attachment path in this patch is specifically implemented for Bybit-family accounts (including HyroTrader Bybit Demo). Other exchange adapters will log an unsupported TP repair instead of pretending the TP was attached.
+- Existing open positions will be repaired by the watchdog after deployment, subject to the configured watchdog enablement and exchange connectivity.

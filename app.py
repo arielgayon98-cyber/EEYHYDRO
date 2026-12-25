@@ -125,7 +125,7 @@ if LOCK_ENTRY_TF:
     DEFAULT_TIMEFRAME = LOCKED_TF
 CURRENT_TF = {"label": SIGNAL_TFS[DEFAULT_TIMEFRAME][1]}
 # Snapshot of the strategy settings used by the scan that is running right now (refreshed at the start of every scan).
-CURRENT_STRAT = {"fast": 2, "slow": 4, "exit_mode": "both", "tp_rr": 1.5, "tp_multiplier": 1.0, "sys_source": "gainers"}
+CURRENT_STRAT = {"fast": 2, "slow": 4, "exit_mode": "reverse", "tp_rr": 0.9, "tp_multiplier": 1.0, "sys_source": "gainers"}
 # ---- Scanner mode (changeable in the dashboard > Settings):
 #   "favorites" = scan only your favorites (max WATCH_MAX)   |   "system" = scan EVERY MEXC USDT futures contract,
 #   including coins that are listed on MEXC later (the contract list is re-read from MEXC all the time).
@@ -158,9 +158,11 @@ EXIT_MODES = ("reverse", "tp", "both", "tp_lock")
 #   "tp_lock" = legacy TP-lock mode retained for compatibility. The persistent
 #   per-symbol direction lock now applies to every exit mode: after a side closes,
 #   that same side cannot re-enter until a confirmed opposite 5m cross while flat.
-def _has_tp(mode): return mode in ("tp", "both", "tp_lock")
+def _has_tp(mode):
+    # Fixed exchange-side price TP is always active; exit_mode only controls EMA/cross behavior.
+    return True
 def _ignores_opposite_cross(mode): return mode in ("tp", "tp_lock")
-DEFAULT_EXIT_MODE = os.getenv("EXIT_MODE", "both").strip().lower()   # hybrid: fixed price TP OR confirmed 15m/30m opposite EMA cross
+DEFAULT_EXIT_MODE = os.getenv("EXIT_MODE", "reverse").strip().lower()   # cross-only: 15m primary / 30m fallback; no fixed TP target
 if DEFAULT_EXIT_MODE not in EXIT_MODES:
     DEFAULT_EXIT_MODE = "reverse"
 TP_RR_OPTIONS = (0.9, 1.5, 1.8, 2.0, 3.0)          # the two presets shown in Settings: TP at 1:0.9 or 1:1.8 (reward : risk)
@@ -403,13 +405,6 @@ def init_db():
             if old_exit and old_exit[0] == 'tp':
                 c.execute("UPDATE settings SET value='reverse' WHERE key='exit_mode'")
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('cross_only_exit_default_migrated','1')")
-        # User-requested hybrid exit: retain confirmed opposite EMA-cross exits and add a real fixed-price TP.
-        # Convert only the current cross-only "reverse" setting once; keep explicit TP-only / both / tp_lock choices.
-        if not c.execute("SELECT 1 FROM settings WHERE key='hybrid_tp_cross_migrated'").fetchone():
-            old_exit = c.execute("SELECT value FROM settings WHERE key='exit_mode'").fetchone()
-            if old_exit and old_exit[0] == 'reverse':
-                c.execute("UPDATE settings SET value='both' WHERE key='exit_mode'")
-            c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('hybrid_tp_cross_migrated','1')")
         pos_cols = {r["name"] for r in c.execute("PRAGMA table_info(positions)").fetchall()}
         if "tp_price" not in pos_cols:
             c.execute("ALTER TABLE positions ADD COLUMN tp_price REAL")
@@ -2263,7 +2258,12 @@ def get_lock(symbol):
 
 def clear_lock(symbol):
     with db() as c:
-        c.execute("DELETE FROM settings WHERE key=?", ("lock:" + symbol,))
+        c.execute("DELETE FROM settings WHERE key IN (?,?)", ("lock:" + symbol, "lockts:" + symbol))
+
+def get_lock_timestamp(symbol):
+    with db() as c:
+        r = c.execute("SELECT value FROM settings WHERE key=?", ("lockts:" + symbol,)).fetchone()
+    return r["value"] if r else None
 
 def _close(c, symbol, price, reason):
     """Close a paper position inside an existing transaction. Returns True if closed."""
@@ -2311,6 +2311,7 @@ def _close(c, symbol, price, reason):
     # arrives while the symbol is flat.  Store it in SQLite in the same close
     # transaction so TP, SL, trailing, MTF exit and manual close all behave alike.
     c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", ("lock:" + symbol, p["side"]))
+    c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", ("lockts:" + symbol, ts))
     return True
 
 def paper_open(symbol, side, price, reason, margin=None, leverage=None, enforce_cap=True):
@@ -2544,18 +2545,17 @@ def manage_mtf_exits(prices):
         except Exception as exc:
             log.warning("1h warning unavailable for %s (exit checks continue): %s", symbol, exc)
         exit_reason = None
-        # The active strategy is intentionally strict: 5m is ENTRY ONLY.
-        # 15m is the primary TP exit; 30m is checked as fallback on every scan.
-        for timeframe, label in (("Min15", "15m primary"), ("Min30", "30m fallback")):
-            try:
-                if ema_timeframe_exit_confirmed(symbol, side, timeframe, opened_at):
-                    exit_reason = f"{label} confirmed opposite EMA crossover (MTF TP exit)"
-                    log.warning("MTF TP TRIGGERED symbol=%s side=%s timeframe=%s opened_at=%s mark=%s", symbol, side, timeframe, opened_at, prices[symbol])
-                    break
-            except RateLimited:
-                raise
-            except Exception as exc:
-                log.warning("%s EMA exit confirmation unavailable for %s; continuing to next exit timeframe: %s", label, symbol, exc)
+        # Position is locked while open: 15m is HOLD-only. Only a confirmed
+        # opposing 30m EMA cross may perform the MTF exit. Fixed price TP and SL
+        # remain independent exchange-side protections.
+        try:
+            if ema_timeframe_exit_confirmed(symbol, side, "Min30", opened_at):
+                exit_reason = "30m confirmed opposite EMA crossover (MTF exit)"
+                log.warning("30M EXIT TRIGGERED symbol=%s side=%s opened_at=%s mark=%s", symbol, side, opened_at, prices[symbol])
+        except RateLimited:
+            raise
+        except Exception as exc:
+            log.warning("30m EMA exit confirmation unavailable for %s; exchange TP/SL remain active: %s", symbol, exc)
         if exit_reason:
             closed = paper_close(symbol, prices[symbol], exit_reason)
             if closed:
@@ -2565,11 +2565,8 @@ def manage_mtf_exits(prices):
 
 
 def process_signal(symbol, signal, candle_time, e5, e10, volume, price, filters_ok=True, note=""):
-    """One transaction: signal record + close + open succeed or fail together.
-    Exit logic "reverse" and "both": an opposite cross ALWAYS closes the open position (never gated by filters) and the
-    filters only decide whether the NEW entry is opened ("both" additionally closes at the TP target, see check_risk).
-    Exit logic "tp": the opposite cross is not an exit; the open position stays until its take profit / stop loss /
-    liquidation, and the signal is logged as IGNORED."""
+    """Record a signal and open only when flat. Active positions stay locked:
+    fixed price TP/SL or a confirmed 30m opposite EMA cross are the only exits."""
     fast, slow = CURRENT_STRAT["fast"], CURRENT_STRAT["slow"]
     tf_seconds = SIGNAL_TFS.get(CURRENT_TF.get("key", ""), (0, ""))[0]
     tp_target = sl_target = None
@@ -2595,21 +2592,13 @@ def process_signal(symbol, signal, candle_time, e5, e10, volume, price, filters_
         cur = c.execute("SELECT side FROM positions WHERE symbol=?", (symbol,)).fetchone()
         if cur and cur["side"] == signal:
             return finish("IGNORED", "already in a same-side position")
-        closed_old = False
-        if cur and _ignores_opposite_cross(CURRENT_STRAT["exit_mode"]):
-            return finish("IGNORED", f"TP mode: {cur['side']} still open, waiting for TP / SL (opposite cross is not an exit)")
-        if cur and EXIT_5M_CROSS:
-            # A confirmed (closed) opposite 5m EMA cross is an exit (TP). The same cross may then open the new side
-            # if the entry filters (4h EMA trend, caps, lock) allow it; otherwise the bot stays flat.
-            if not _close(c, symbol, price, f"5m confirmed opposite EMA {fast}/{slow} crossover (5m TP exit)"):
-                return finish("IGNORED", f"{cur['side']} 5m opposite cross seen but the close failed; position kept")
-            closed_old = True
-        elif cur:
-            # 5m exit disabled (EXIT_5M_CROSS=false): only the confirmed 15m primary / 30m fallback cross exits.
-            return finish("IGNORED", f"{cur['side']} HOLD: opposite 5m cross is not the exit rule; waiting for confirmed 15m primary / 30m fallback EMA2/EMA4 opposite cross")
+        if cur:
+            # An open position is locked: lower-timeframe opposite crosses are
+            # entry signals only and cannot close or reverse it. Fixed exchange
+            # TP/SL or a confirmed 30m opposite EMA cross are the only exits.
+            return finish("IGNORED", f"{cur['side']} POSITION LOCKED: waiting for price TP / SL or confirmed 30m opposite EMA cross")
         if not filters_ok:
-            prefix = "closed opposite position; " if closed_old else ""
-            return finish("SKIPPED", f"{prefix}entry skipped - {note}")
+            return finish("SKIPPED", f"entry skipped - {note}")
         if _open(c, symbol, signal, price, f"EMA {fast}/{slow} crossover confirmed at {CURRENT_TF['label']} candle close", tp_target=tp_target, sl_target=sl_target):
             finish("TAKEN", note or "entry opened")
         else:
@@ -2631,14 +2620,26 @@ def handle_signal(sym, signal, closed, curr5, curr10, extra_note="", block_note=
         _EVAL_CTX.clear()
         record_decision(sym, signal, False, "POSITION_ACTIVE",
                         "Active position: no duplicate entry" if cur["side"] == signal else "TP mode: position still open")
-    elif not cur and get_lock(sym) == signal:
-        opp = "SELL" if signal == "LONG" else "BUY"
-        passed, note = False, f"DIRECTION LOCK: last closed side was {signal}; waiting for a confirmed {opp} cross while flat"
-        _EVAL_CTX.clear()
-        record_decision(sym, signal, False, "STRICT_LOCK", note)
+    elif not cur and get_lock(sym):
+        locked_side = get_lock(sym)
+        unlocked = False
+        if locked_side != signal:
+            # A 5m opposite entry signal is NOT enough to unlock. Require a
+            # confirmed 30m opposite EMA cross that occurred after the last close.
+            try:
+                unlocked = ema_timeframe_exit_confirmed(sym, locked_side, "Min30", get_lock_timestamp(sym))
+            except Exception as exc:
+                log.warning("30m direction-lock check unavailable for %s: %s", sym, exc)
+        if not unlocked:
+            wait_for = "opposite 30m EMA cross" if locked_side == signal else "confirmed 30m EMA switch"
+            note = f"DIRECTION LOCK: last closed side was {locked_side}; waiting for {wait_for}"
+            passed = False
+            _EVAL_CTX.clear()
+            record_decision(sym, signal, False, "STRICT_LOCK", note)
+        else:
+            clear_lock(sym)
+            passed, note = evaluate_filters(sym, signal, closed, curr5, curr10, price)
     else:
-        if not cur and get_lock(sym) and get_lock(sym) != signal:
-            clear_lock(sym)              # confirmed opposite entry cross while flat unlocks the previous side
         if block_note:                    # EMA cross seen, EMA100 break still pending: only closes an opposite position
             passed, note = False, block_note
             _EVAL_CTX.clear()
@@ -2764,7 +2765,7 @@ def strategy_payload(st=None):
             "mtf": {"macro_tf": "1h monitor-only", "setup_tf": "5m", "exit_tf": "15m", "fallback_exit_tf": "30m", "direction_tf": None, "entry_tf": "5m", "chart_tf": "1m", "entry_sync_tf": None, "entry_sync_enabled": False,
                     "wyckoff_monitor_tfs": ["5m", "15m", "1h"], "wyckoff_warning_only": True, "wyckoff_entry": False,
                     "ema_fast": st["fast"], "ema_slow": st["slow"],
-                    "setup_logic": "pure confirmed 5m EMA2/4 crossover entry; fixed price TP OR 15m primary / 30m fallback confirmed opposite-cross exit; 1m and 1h monitor-only", "fixed_tp_enabled": _has_tp(st["exit_mode"]), "tp_rr": st["tp_rr"],
+                    "setup_logic": "pure confirmed 5m EMA2/4 crossover entry; no 1m/3m/1h entry filters; 15m primary / 30m fallback opposite-cross exit; 1m and 1h monitor-only",
                     "require_setup_tf_ema_alignment": False, "closed_candles_only": True, "legacy_filters": "disabled"},
             "ema_limits": [EMA_FAST_MIN, EMA_SLOW_MAX], "leverage": get_leverage(), "leverage_max": LEVERAGE_MAX, "trail": get_trail_settings()}
 
@@ -3241,20 +3242,24 @@ def adopt_exchange_position(it):
     return True
 
 def sl_watchdog_once():
-    """One pass: read real positions from the exchange (never the cache) and protect every one that has no stop-loss."""
+    """Verify and repair BOTH exchange-side SL and TP for every open live position.
+    Existing SL is never replaced while attaching a missing TP."""
     if not (SL_WATCHDOG and live_exchanges.REQUESTED):
         return
     WATCHDOG_STATE["last_check"] = now_iso()
     snap = live_exchanges.positions(force=True)
     if not snap.get("ok"):
         WATCHDOG_STATE["last_error"] = snap.get("error") or "exchange positions unavailable"
-        return                                   # never act on data that could not be read
+        return
     WATCHDOG_STATE["last_error"] = None
     WATCHDOG_STATE["last_ok"] = WATCHDOG_STATE["last_check"]
     with db() as c:
         local = {r["symbol"]: dict(r) for r in c.execute("SELECT * FROM positions").fetchall()}
     now = time.time()
     unprotected, alive = [], set()
+    strategy = get_strategy()
+    rr = float(strategy.get("tp_rr", DEFAULT_TP_RR))
+    multiplier = float(strategy.get("tp_multiplier", 1.0))
     for it in snap.get("items", []):
         key = (it["symbol"], it["side"])
         alive.add(key)
@@ -3264,40 +3269,105 @@ def sl_watchdog_once():
                 _wd_first_seen.pop(("adopt",) + key, None)
                 with db() as c:
                     local[it["symbol"]] = dict(c.execute("SELECT * FROM positions WHERE symbol=?", (it["symbol"],)).fetchone())
-        if it.get("sl") is not None:
-            _wd_first_seen.pop(key, None); _wd_fails.pop(key, None)
-            continue
         if live_exchanges.is_opening(it["symbol"]):
-            continue                              # entry in flight: its own SL is being attached right now
-        unprotected.append(f"{it['side']} {it['symbol']}")
-        first = _wd_first_seen.setdefault(key, now)
-        if now - first < SL_WATCHDOG_GRACE:
             continue
-        side, entry, mark = it["side"], it.get("entry"), it.get("mark") or it.get("entry")
-        if not mark:
+
+        side = it["side"]
+        entry = float(it.get("entry") or (local.get(it["symbol"]) or {}).get("entry") or 0)
+        mark = float(it.get("mark") or entry or 0)
+        if entry <= 0 or mark <= 0:
             continue
-        lvl = watchdog_sl_level(side, entry, mark, it.get("leverage"), (local.get(it["symbol"]) or {}).get("sl_level"))
-        beyond = (side == "LONG" and lvl >= mark) or (side == "SHORT" and lvl <= mark)
-        if beyond and SL_WATCHDOG_BEYOND == "close":
-            _wd_flatten(it, mark, f"no SL and price {mark} already beyond the stop level {lvl:.6g}")
-            continue
-        if beyond:                                # "rescue": emergency stop just beyond the current mark
-            lvl = mark * (1 - SL_WATCHDOG_RESCUE_PCT / 100) if side == "LONG" else mark * (1 + SL_WATCHDOG_RESCUE_PCT / 100)
-        try:
-            live_exchanges.attach_stop(it["symbol"], side, lvl)
-            _wd_fails.pop(key, None); _wd_first_seen.pop(key, None)
+
+        # SL repair: independent from TP verification.
+        sl = it.get("sl")
+        if sl is None:
+            unprotected.append(f"{side} {it['symbol']} SL")
+            first = _wd_first_seen.setdefault(key, now)
+            if now - first < SL_WATCHDOG_GRACE:
+                continue
+            lvl = watchdog_sl_level(side, entry, mark, it.get("leverage"),
+                                    (local.get(it["symbol"]) or {}).get("sl_level"))
+            beyond = (side == "LONG" and lvl >= mark) or (side == "SHORT" and lvl <= mark)
+            if beyond and SL_WATCHDOG_BEYOND == "close":
+                _wd_flatten(it, mark, f"no SL and price {mark} already beyond the stop level {lvl:.6g}")
+                continue
+            if beyond:
+                lvl = mark * (1 - SL_WATCHDOG_RESCUE_PCT / 100) if side == "LONG" else mark * (1 + SL_WATCHDOG_RESCUE_PCT / 100)
+            try:
+                live_exchanges.attach_stop(it["symbol"], side, lvl)
+                sl = lvl
+                it["sl"] = lvl
+                _wd_fails.pop(key, None); _wd_first_seen.pop(key, None)
+                with db() as c:
+                    c.execute("UPDATE positions SET sl_level=?, protection_status='SL_VERIFIED' WHERE symbol=? AND live=1", (lvl, it["symbol"]))
+                _wd_event(f"SL ATTACHED {side} {it['symbol']} @ {lvl:.8g}")
+                log.warning("SL WATCHDOG attached stop-loss %s %s @ %s", side, it["symbol"], lvl)
+            except live_exchanges.LiveError as e:
+                _wd_fails[key] = _wd_fails.get(key, 0) + 1
+                log.error("SL WATCHDOG attach failed %s %s (%d/%d): %s", side, it["symbol"], _wd_fails[key], SL_WATCHDOG_MAX_FAILS, e)
+                _wd_event(f"SL ATTACH FAILED {side} {it['symbol']} ({_wd_fails[key]}/{SL_WATCHDOG_MAX_FAILS}): {str(e)[:120]}")
+                if _wd_fails[key] >= SL_WATCHDOG_MAX_FAILS:
+                    _wd_flatten(it, mark, "stop-loss could not be attached")
+                continue
+        else:
+            _wd_first_seen.pop(key, None); _wd_fails.pop(key, None)
+
+        # TP repair: do not skip just because SL already exists. Use the exchange SL
+        # as the risk distance, preserving the selected reward:risk and multiplier.
+        tp = it.get("tp")
+        if tp is None:
+            tp_key = ("tp",) + key
+            first_tp = _wd_first_seen.setdefault(tp_key, now)
+            if now - first_tp < SL_WATCHDOG_GRACE:
+                continue
+            tracked = local.get(it["symbol"]) or {}
+            saved_tp = tracked.get("tp_price")
+            risk_dist = abs(entry - float(sl)) if sl is not None else 0.0
+            if saved_tp is not None and float(saved_tp) > 0:
+                target = float(saved_tp)
+            elif risk_dist > 0:
+                target = entry + (risk_dist * rr * multiplier * (1 if side == "LONG" else -1))
+            else:
+                risk_pct = STOP_LOSS_PCT if STOP_LOSS_PCT > 0 else TP_FALLBACK_RISK_PCT
+                target = entry * (1 + (risk_pct * rr * multiplier / 100) * (1 if side == "LONG" else -1))
+            valid = target > entry if side == "LONG" else target < entry
+            if not valid:
+                WATCHDOG_STATE["last_error"] = f"Invalid TP target for {side} {it['symbol']}; existing SL retained"
+                log.error("TP WATCHDOG invalid target %s %s entry=%s sl=%s target=%s", side, it["symbol"], entry, sl, target)
+                continue
+            try:
+                attach_tp = getattr(live_exchanges, "attach_take_profit", None)
+                if not callable(attach_tp):
+                    raise live_exchanges.LiveError("Exchange adapter does not support verified TP attachment")
+                result = attach_tp(it["symbol"], side, target)
+                actual_tp = float(result.get("tp") or target)
+                _wd_first_seen.pop(tp_key, None)
+                with db() as c:
+                    c.execute("UPDATE positions SET tp_price=?, protection_status='SL_TP_VERIFIED' WHERE symbol=? AND live=1",
+                              (actual_tp, it["symbol"]))
+                _wd_event(f"TP ATTACHED {side} {it['symbol']} @ {actual_tp:.8g} (RR 1:{rr:g} × {multiplier:g})")
+                log.warning("TP WATCHDOG attached and verified %s %s @ %s (RR 1:%s x %s)", side, it["symbol"], actual_tp, rr, multiplier)
+            except live_exchanges.LiveError as e:
+                _wd_fails[tp_key] = _wd_fails.get(tp_key, 0) + 1
+                WATCHDOG_STATE["last_error"] = f"TP attach pending for {it['symbol']}: {str(e)[:160]}"
+                log.error("TP WATCHDOG attach failed %s %s (%d retries): %s", side, it["symbol"], _wd_fails[tp_key], e)
+                _wd_event(f"TP ATTACH FAILED {side} {it['symbol']} (retrying): {str(e)[:120]}")
+        else:
+            _wd_first_seen.pop(("tp",) + key, None); _wd_fails.pop(("tp",) + key, None)
             with db() as c:
-                c.execute("UPDATE positions SET sl_level=?, protection_status='VERIFIED' WHERE symbol=? AND live=1", (lvl, it["symbol"]))
-            _wd_event(f"SL ATTACHED {side} {it['symbol']} @ {lvl:.6g}")
-            log.warning("SL WATCHDOG attached stop-loss %s %s @ %s (position had none)", side, it["symbol"], lvl)
-        except live_exchanges.LiveError as e:
-            _wd_fails[key] = _wd_fails.get(key, 0) + 1
-            log.error("SL WATCHDOG attach failed %s %s (%d/%d): %s", side, it["symbol"], _wd_fails[key], SL_WATCHDOG_MAX_FAILS, e)
-            _wd_event(f"ATTACH FAILED {side} {it['symbol']} ({_wd_fails[key]}/{SL_WATCHDOG_MAX_FAILS}): {str(e)[:120]}")
-            if _wd_fails[key] >= SL_WATCHDOG_MAX_FAILS:
-                _wd_flatten(it, mark, "stop-loss could not be attached")
-    for key in [k for k in list(_wd_first_seen) if k not in alive]:
-        _wd_first_seen.pop(key, None); _wd_fails.pop(key, None)
+                c.execute("UPDATE positions SET tp_price=?, protection_status='SL_TP_VERIFIED' WHERE symbol=? AND live=1",
+                          (float(tp), it["symbol"]))
+
+    for pending_key in list(_wd_first_seen):
+        if len(pending_key) == 2:
+            position_key = pending_key
+        elif len(pending_key) == 3 and pending_key[0] in ("tp", "adopt"):
+            position_key = (pending_key[1], pending_key[2])
+        else:
+            continue
+        if position_key not in alive:
+            _wd_first_seen.pop(pending_key, None)
+            _wd_fails.pop(pending_key, None)
     WATCHDOG_STATE["unprotected"] = unprotected
 
 def sl_watchdog_worker():
@@ -4058,11 +4128,11 @@ def status():
                 "realized_pnl": live_realized_value, "cumulative_pnl": (live_bal.get("cumulative_pnl") if live_ok else None), "unrealized_pnl": unrealized,
                 "used_margin": reserved, "account_data_status": ("LIVE DATA UNAVAILABLE" if live_exchanges.REQUESTED and not live_ok else "LIVE SYNCED" if live_exchanges.REQUESTED else "PAPER"), "leverage": get_leverage(), "leverage_max": LEVERAGE_MAX, "maint_margin_rate": MAINT_MARGIN_RATE, "stop_loss_pct": STOP_LOSS_PCT,
                 "fee_rate": TAKER_FEE_RATE, "trail": trail_ts,
-                "filters": {"legacy_filters": "DISABLED", "mtf_cascade": "PURE 5m EMA cross entry / fixed price TP OR 15m primary + 30m fallback opposite cross; 1m, 3m and 1h entry filters OFF"}, "max_open_positions": MAX_OPEN_POSITIONS,
+                "filters": {"legacy_filters": "DISABLED", "mtf_cascade": "PURE 5m EMA cross entry / 15m primary + 30m fallback exit; 1m, 3m and 1h entry filters OFF"}, "max_open_positions": MAX_OPEN_POSITIONS,
                 "top_gainers": rows, "positions": positions, "limit_orders": limit_orders_list(), "market_error": market_error, "stats": trade_stats(),
                 "market_status": {"ok": market_error is None, "error": market_error, "fails": _ticker_state["fails"],
                                   "last_ok_age": (round(time.time() - _ticker_state["ok_at"], 1) if _ticker_state["ok_at"] else None)},
-                "mtf_strategy": {"ema_fast": strat["fast"], "ema_slow": strat["slow"], "entry_tf": "5m", "chart_tf": "1m", "direction_tf": None, "entry_sync_tf": None, "entry_sync_enabled": False, "wyckoff_monitor_tfs": ["5m", "15m", "1h"], "wyckoff_warning_only": True, "wyckoff_entry_required": False, "exit_tf": "15m", "fallback_exit_tf": "30m", "macro_tf": "1h monitor-only", "setup_tf": "5m", "entry_requires_closed_cross": True, "opposite_1m": "DISPLAY_ONLY", "exit_requires_confirmed_opposite_cross": True, "require_setup_tf_ema_alignment": False, "setup_logic": "pure confirmed 5m EMA2/4 crossover entry; fixed price TP OR 15m primary / 30m fallback confirmed opposite-cross exit; 1m and 1h monitor-only", "fixed_tp_enabled": _has_tp(strat["exit_mode"]), "tp_rr": strat["tp_rr"], "volume_multiplier": WYCKOFF_VOLUME_MULT, "allow_breakout": ALLOW_BREAKOUT_SETUP},
+                "mtf_strategy": {"ema_fast": strat["fast"], "ema_slow": strat["slow"], "entry_tf": "5m", "chart_tf": "1m", "direction_tf": None, "entry_sync_tf": None, "entry_sync_enabled": False, "wyckoff_monitor_tfs": ["5m", "15m", "1h"], "wyckoff_warning_only": True, "wyckoff_entry_required": False, "exit_tf": "15m", "fallback_exit_tf": "30m", "macro_tf": "1h monitor-only", "setup_tf": "5m", "entry_requires_closed_cross": True, "opposite_1m": "DISPLAY_ONLY", "exit_requires_confirmed_opposite_cross": True, "require_setup_tf_ema_alignment": False, "setup_logic": "pure confirmed 5m EMA2/4 crossover entry; no 1m/3m/1h entry filters; 15m primary / 30m fallback opposite-cross exit; 1m and 1h monitor-only", "volume_multiplier": WYCKOFF_VOLUME_MULT, "allow_breakout": ALLOW_BREAKOUT_SETUP},
                 "market_filter": market_filter_payload(), "majors": majors, "scanner": SCAN_STATE, "top_n": TOP_N, "watchlist": watch_rows,
                 "settings": {"watchlist": wl, "timeframe": tf, "tf_label": SIGNAL_TFS[tf][1], "max": WATCH_MAX,
                              "scan_mode": scan_mode_, "timeframes": [[k, v[1]] for k, v in SIGNAL_TFS.items()],
@@ -4075,7 +4145,7 @@ def status():
                 "ema_4h_filter": {"enabled": EMA_4H_FILTER, **ema_4h_periods_info()},
                 "mtf_exit_config": {"entry_tf": "Min5", "primary_exit_tf": "Min15", "fallback_exit_tf": "Min30",
                                     "five_minute_exit_enabled": False, "four_hour_entry_filter_enabled": EMA_4H_FILTER,
-                                    "exit_rule": "fixed price TP OR confirmed closed opposite EMA cross after position opened", "fixed_tp_enabled": _has_tp(strat["exit_mode"]), "tp_rr": strat["tp_rr"]},
+                                    "exit_rule": "confirmed closed opposite EMA cross after position opened"},
                 "server_time": now_iso()}
     except Exception as e:
         return JSONResponse({"error": str(e), "mode": "PAPER"}, status_code=503)

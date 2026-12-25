@@ -626,6 +626,58 @@ def attach_stop(internal_symbol, side, stop):
         try: client.close()
         except Exception: pass
 
+
+def attach_take_profit(internal_symbol, side, take_profit):
+    """Attach and verify an exchange-side TP on an already-open Bybit linear position.
+    Sends TP only (never overwrites the existing SL); fails closed if exchange read-back
+    does not confirm the requested target."""
+    if not _bybit_family():
+        raise LiveError(f'watchdog TP attachment is not implemented for {EXCHANGE}; existing SL is left untouched')
+    client = _client()
+    try:
+        symbol, market = _market(client, internal_symbol)
+        p = _position(client, symbol, side)
+        if not p:
+            raise LiveError(f'{symbol} has no open {side} position on {EXCHANGE}')
+        info = p.get('info') or {}
+        entry = float(p.get('entryPrice') or info.get('avgPrice') or 0)
+        mark = float(p.get('markPrice') or info.get('markPrice') or entry)
+        qty = float(p.get('contracts') or 0)
+        if entry <= 0 or qty <= 0:
+            raise LiveError('Position entry/quantity is unavailable; TP not attached')
+        tp = float(client.price_to_precision(symbol, take_profit))
+        if (side == 'LONG' and tp <= entry) or (side == 'SHORT' and tp >= entry):
+            raise LiveError(f'TP {tp} is not on the profit side of entry {entry} for {side}')
+        idx = int(info.get('positionIdx') or 0)
+        client.privatePostV5PositionTradingStop({
+            'category': 'linear', 'symbol': market['id'], 'tpslMode': 'Full',
+            'positionIdx': idx, 'takeProfit': str(tp), 'tpTriggerBy': 'LastPrice'
+        })
+        tol = _price_tol(client, market, tp)
+        verified = False
+        for _ in range(10):
+            current = _position(client, symbol, side)
+            ci = (current or {}).get('info') or {}
+            got = (current or {}).get('takeProfitPrice') or ci.get('takeProfit')
+            try:
+                verified = got is not None and abs(float(got) - tp) <= tol
+            except (TypeError, ValueError):
+                verified = False
+            if verified:
+                break
+            time.sleep(.4)
+        if not verified:
+            raise LiveError('Bybit accepted TP request but the position did not confirm the TP on read-back')
+        _POS_CACHE['t'] = 0.0
+        return {'ok': True, 'tp': tp, 'mark': mark, 'tp_verified': True}
+    except LiveError:
+        raise
+    except Exception as e:
+        raise LiveError(f'{EXCHANGE} attach TP failed: {type(e).__name__}: {e}') from e
+    finally:
+        try: client.close()
+        except Exception: pass
+
 def is_open(internal_symbol,side):
     if EXCHANGE=='mexc':
         import mexc_live; return mexc_live.is_open(internal_symbol,side)

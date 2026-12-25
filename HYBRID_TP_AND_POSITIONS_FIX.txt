@@ -1,0 +1,30 @@
+EEYHYDRO - HYBRID TP + OPEN POSITIONS DASHBOARD FIX
+
+Changes in this build
+1. Exit mode default is now BOTH (hybrid).
+   - Fixed price-target TP is enabled.
+   - Confirmed opposite 15m EMA2/EMA4 cross remains the primary strategy exit.
+   - Confirmed opposite 30m EMA2/EMA4 cross remains the fallback strategy exit.
+   - The first confirmed trigger closes the position; SL remains independent.
+2. Default reward:risk is 1:1.5.
+   - In ATR SL mode, target distance is the initial SL distance multiplied by TP_RR and TP multiplier.
+   - The existing Wyckoff range-target option can still replace the ATR/RR target when enabled.
+   - Live entries attach the TP to the exchange and verify it alongside the exchange SL.
+3. One-time database migration changes a saved cross-only "reverse" mode to "both".
+   - Explicit TP-only, BOTH, and TP-lock choices are preserved.
+   - Existing open positions are not rewritten; the new target applies to new entries.
+4. Futures > Positions now combines actual exchange positions with paper positions.
+   - Exchange rows are used as the source of truth in live mode.
+   - Bot-tracked live positions are matched by symbol and do not duplicate.
+   - Exchange positions not yet adopted by the bot are displayed as exchange-only and are not given a bot close button until sync/adoption completes.
+   - If live sync is unavailable, bot-tracked positions remain visible with a sync warning.
+
+Strategy entry trigger, existing stop-loss rules, leverage, and position sizing were not changed.
+
+Validation
+- app.py Python compile: PASS
+- test_5m_exit.py: PASS
+- test_exit_lifecycle.py: PASS
+- test_sl_watchdog.py: PASS
+- index.html inline JavaScript syntax checks: PASS
+- test_live_adapters.py could not complete in this environment because ccxt is not installed; the test's earlier protection checks passed before that missing dependency.

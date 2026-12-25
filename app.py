@@ -125,7 +125,7 @@ if LOCK_ENTRY_TF:
     DEFAULT_TIMEFRAME = LOCKED_TF
 CURRENT_TF = {"label": SIGNAL_TFS[DEFAULT_TIMEFRAME][1]}
 # Snapshot of the strategy settings used by the scan that is running right now (refreshed at the start of every scan).
-CURRENT_STRAT = {"fast": 2, "slow": 4, "exit_mode": "reverse", "tp_rr": 0.9, "tp_multiplier": 1.0, "sys_source": "gainers"}
+CURRENT_STRAT = {"fast": 2, "slow": 4, "exit_mode": "both", "tp_rr": 1.5, "tp_multiplier": 1.0, "sys_source": "gainers"}
 # ---- Scanner mode (changeable in the dashboard > Settings):
 #   "favorites" = scan only your favorites (max WATCH_MAX)   |   "system" = scan EVERY MEXC USDT futures contract,
 #   including coins that are listed on MEXC later (the contract list is re-read from MEXC all the time).
@@ -160,7 +160,7 @@ EXIT_MODES = ("reverse", "tp", "both", "tp_lock")
 #   that same side cannot re-enter until a confirmed opposite 5m cross while flat.
 def _has_tp(mode): return mode in ("tp", "both", "tp_lock")
 def _ignores_opposite_cross(mode): return mode in ("tp", "tp_lock")
-DEFAULT_EXIT_MODE = os.getenv("EXIT_MODE", "reverse").strip().lower()   # cross-only: 15m primary / 30m fallback; no fixed TP target
+DEFAULT_EXIT_MODE = os.getenv("EXIT_MODE", "both").strip().lower()   # hybrid: fixed price TP OR confirmed 15m/30m opposite EMA cross
 if DEFAULT_EXIT_MODE not in EXIT_MODES:
     DEFAULT_EXIT_MODE = "reverse"
 TP_RR_OPTIONS = (0.9, 1.5, 1.8, 2.0, 3.0)          # the two presets shown in Settings: TP at 1:0.9 or 1:1.8 (reward : risk)
@@ -403,6 +403,13 @@ def init_db():
             if old_exit and old_exit[0] == 'tp':
                 c.execute("UPDATE settings SET value='reverse' WHERE key='exit_mode'")
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('cross_only_exit_default_migrated','1')")
+        # User-requested hybrid exit: retain confirmed opposite EMA-cross exits and add a real fixed-price TP.
+        # Convert only the current cross-only "reverse" setting once; keep explicit TP-only / both / tp_lock choices.
+        if not c.execute("SELECT 1 FROM settings WHERE key='hybrid_tp_cross_migrated'").fetchone():
+            old_exit = c.execute("SELECT value FROM settings WHERE key='exit_mode'").fetchone()
+            if old_exit and old_exit[0] == 'reverse':
+                c.execute("UPDATE settings SET value='both' WHERE key='exit_mode'")
+            c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('hybrid_tp_cross_migrated','1')")
         pos_cols = {r["name"] for r in c.execute("PRAGMA table_info(positions)").fetchall()}
         if "tp_price" not in pos_cols:
             c.execute("ALTER TABLE positions ADD COLUMN tp_price REAL")
@@ -2757,7 +2764,7 @@ def strategy_payload(st=None):
             "mtf": {"macro_tf": "1h monitor-only", "setup_tf": "5m", "exit_tf": "15m", "fallback_exit_tf": "30m", "direction_tf": None, "entry_tf": "5m", "chart_tf": "1m", "entry_sync_tf": None, "entry_sync_enabled": False,
                     "wyckoff_monitor_tfs": ["5m", "15m", "1h"], "wyckoff_warning_only": True, "wyckoff_entry": False,
                     "ema_fast": st["fast"], "ema_slow": st["slow"],
-                    "setup_logic": "pure confirmed 5m EMA2/4 crossover entry; no 1m/3m/1h entry filters; 15m primary / 30m fallback opposite-cross exit; 1m and 1h monitor-only",
+                    "setup_logic": "pure confirmed 5m EMA2/4 crossover entry; fixed price TP OR 15m primary / 30m fallback confirmed opposite-cross exit; 1m and 1h monitor-only", "fixed_tp_enabled": _has_tp(st["exit_mode"]), "tp_rr": st["tp_rr"],
                     "require_setup_tf_ema_alignment": False, "closed_candles_only": True, "legacy_filters": "disabled"},
             "ema_limits": [EMA_FAST_MIN, EMA_SLOW_MAX], "leverage": get_leverage(), "leverage_max": LEVERAGE_MAX, "trail": get_trail_settings()}
 
@@ -4051,11 +4058,11 @@ def status():
                 "realized_pnl": live_realized_value, "cumulative_pnl": (live_bal.get("cumulative_pnl") if live_ok else None), "unrealized_pnl": unrealized,
                 "used_margin": reserved, "account_data_status": ("LIVE DATA UNAVAILABLE" if live_exchanges.REQUESTED and not live_ok else "LIVE SYNCED" if live_exchanges.REQUESTED else "PAPER"), "leverage": get_leverage(), "leverage_max": LEVERAGE_MAX, "maint_margin_rate": MAINT_MARGIN_RATE, "stop_loss_pct": STOP_LOSS_PCT,
                 "fee_rate": TAKER_FEE_RATE, "trail": trail_ts,
-                "filters": {"legacy_filters": "DISABLED", "mtf_cascade": "PURE 5m EMA cross entry / 15m primary + 30m fallback exit; 1m, 3m and 1h entry filters OFF"}, "max_open_positions": MAX_OPEN_POSITIONS,
+                "filters": {"legacy_filters": "DISABLED", "mtf_cascade": "PURE 5m EMA cross entry / fixed price TP OR 15m primary + 30m fallback opposite cross; 1m, 3m and 1h entry filters OFF"}, "max_open_positions": MAX_OPEN_POSITIONS,
                 "top_gainers": rows, "positions": positions, "limit_orders": limit_orders_list(), "market_error": market_error, "stats": trade_stats(),
                 "market_status": {"ok": market_error is None, "error": market_error, "fails": _ticker_state["fails"],
                                   "last_ok_age": (round(time.time() - _ticker_state["ok_at"], 1) if _ticker_state["ok_at"] else None)},
-                "mtf_strategy": {"ema_fast": strat["fast"], "ema_slow": strat["slow"], "entry_tf": "5m", "chart_tf": "1m", "direction_tf": None, "entry_sync_tf": None, "entry_sync_enabled": False, "wyckoff_monitor_tfs": ["5m", "15m", "1h"], "wyckoff_warning_only": True, "wyckoff_entry_required": False, "exit_tf": "15m", "fallback_exit_tf": "30m", "macro_tf": "1h monitor-only", "setup_tf": "5m", "entry_requires_closed_cross": True, "opposite_1m": "DISPLAY_ONLY", "exit_requires_confirmed_opposite_cross": True, "require_setup_tf_ema_alignment": False, "setup_logic": "pure confirmed 5m EMA2/4 crossover entry; no 1m/3m/1h entry filters; 15m primary / 30m fallback opposite-cross exit; 1m and 1h monitor-only", "volume_multiplier": WYCKOFF_VOLUME_MULT, "allow_breakout": ALLOW_BREAKOUT_SETUP},
+                "mtf_strategy": {"ema_fast": strat["fast"], "ema_slow": strat["slow"], "entry_tf": "5m", "chart_tf": "1m", "direction_tf": None, "entry_sync_tf": None, "entry_sync_enabled": False, "wyckoff_monitor_tfs": ["5m", "15m", "1h"], "wyckoff_warning_only": True, "wyckoff_entry_required": False, "exit_tf": "15m", "fallback_exit_tf": "30m", "macro_tf": "1h monitor-only", "setup_tf": "5m", "entry_requires_closed_cross": True, "opposite_1m": "DISPLAY_ONLY", "exit_requires_confirmed_opposite_cross": True, "require_setup_tf_ema_alignment": False, "setup_logic": "pure confirmed 5m EMA2/4 crossover entry; fixed price TP OR 15m primary / 30m fallback confirmed opposite-cross exit; 1m and 1h monitor-only", "fixed_tp_enabled": _has_tp(strat["exit_mode"]), "tp_rr": strat["tp_rr"], "volume_multiplier": WYCKOFF_VOLUME_MULT, "allow_breakout": ALLOW_BREAKOUT_SETUP},
                 "market_filter": market_filter_payload(), "majors": majors, "scanner": SCAN_STATE, "top_n": TOP_N, "watchlist": watch_rows,
                 "settings": {"watchlist": wl, "timeframe": tf, "tf_label": SIGNAL_TFS[tf][1], "max": WATCH_MAX,
                              "scan_mode": scan_mode_, "timeframes": [[k, v[1]] for k, v in SIGNAL_TFS.items()],
@@ -4068,7 +4075,7 @@ def status():
                 "ema_4h_filter": {"enabled": EMA_4H_FILTER, **ema_4h_periods_info()},
                 "mtf_exit_config": {"entry_tf": "Min5", "primary_exit_tf": "Min15", "fallback_exit_tf": "Min30",
                                     "five_minute_exit_enabled": False, "four_hour_entry_filter_enabled": EMA_4H_FILTER,
-                                    "exit_rule": "confirmed closed opposite EMA cross after position opened"},
+                                    "exit_rule": "fixed price TP OR confirmed closed opposite EMA cross after position opened", "fixed_tp_enabled": _has_tp(strat["exit_mode"]), "tp_rr": strat["tp_rr"]},
                 "server_time": now_iso()}
     except Exception as e:
         return JSONResponse({"error": str(e), "mode": "PAPER"}, status_code=503)

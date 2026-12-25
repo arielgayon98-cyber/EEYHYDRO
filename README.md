@@ -1,3 +1,9 @@
+# 2026-12-25 - Hybrid TP + Positions Dashboard Fix
+- Default exit is now **BOTH**: fixed price-target TP plus confirmed opposite 15m EMA cross (primary) / 30m EMA cross (fallback). Default RR is 1:1.5.
+- New database migration changes the saved cross-only `reverse` mode to `both` once. Existing open positions are not rewritten; the hybrid exchange TP applies to new entries.
+- Futures > Positions now displays actual exchange positions and paper positions together, deduplicating bot-tracked live positions and clearly marking exchange-only positions awaiting adoption.
+- Entry trigger, SL rules, leverage and sizing are unchanged. See `HYBRID_TP_AND_POSITIONS_FIX.txt`.
+
 # v26 (2026-12-22) - audit fix: exchange positions the bot did not track are now ADOPTED
 
 - **Found in the audit**: a real position on the exchange that is missing from the bot's own list was never managed (no 5m/15m/30m cross exit, no profit lock, no local SL). The Home screenshot showed "No open positions yet" while HyroTrader showed 2 open, no SL, no TP.

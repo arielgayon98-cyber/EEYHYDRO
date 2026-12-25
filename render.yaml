@@ -52,17 +52,17 @@ services:
         value: "2"
       - key: EMA_SLOW
         value: "4"
-      # Strategy lock: 5m is entry-only; 15m primary / 30m fallback are the only EMA TP exits.
+      # Hybrid exit: fixed price-target TP plus confirmed 15m primary / 30m fallback EMA-cross exit.
       - key: EXIT_5M_CROSS
         value: "false"
       # Preserve the major 4H EMA2/4 trend gate; 1H remains context-only.
       - key: EMA_4H_FILTER
         value: "true"
       - key: EXIT_MODE
-        value: reverse
+        value: both
       - key: TP_RR
         value: "1.5"
-      # --- Fixed active cascade: pure confirmed 5m EMA2/4 entry, 15m primary / 30m fallback opposite-cross exit; no 1m/3m/1h entry filters. 1m is display-only. ---
+      # --- Fixed active cascade: pure confirmed 5m EMA2/4 entry; fixed price TP OR 15m/30m confirmed opposite-cross exit. ---
       - key: TRADE_STYLE
         value: intraday
       - key: WYCKOFF_MODE
